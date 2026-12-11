@@ -102,6 +102,9 @@ select{appearance:none;padding-right:29px;background:#f8fafe url("data:image/svg
 .source-heading{display:flex;justify-content:space-between;align-items:baseline;gap:10px;margin-bottom:12px}
 .source-heading>span{font-size:13px;color:var(--muted)}
 .source-note{margin-top:12px;font-size:13px;color:var(--muted)}
+.source-actions{margin-left:auto;flex:none;display:grid;justify-items:end;gap:3px}
+.source-actions .link-button{font-weight:600}
+#mchar-channel{margin-top:6px}
 .source-grid{display:grid;grid-template-columns:1fr 1fr;gap:18px}
 .source-card{display:flex;gap:13px;align-items:center;background:#fff;border:1px solid var(--line);border-radius:8px;padding:16px 17px;min-width:0}
 .source-card h3{font-size:16px;margin-bottom:4px}

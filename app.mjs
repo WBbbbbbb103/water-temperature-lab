@@ -1,7 +1,8 @@
 import { combineReports, deviation, getText, parseSerialLine, parseTemperature, resources } from './data.mjs';
 import { formatTime, series, setupChart } from './chart.mjs';
 import builds from './builds.mjs';
-import { connectTerminal } from './terminal.mjs';
+import { connectTerminal } from './terminal.mjs?v=2';
+import { findVivadoReports } from './vivado-browser.mjs';
 
 const $ = selector => document.querySelector(selector);
 const $$ = selector => [...document.querySelectorAll(selector)];
@@ -171,7 +172,7 @@ function renderBuilds() {
     return row;
   }));
   $('#build-meta').textContent = selected.archived ? '归档报告 / ' + selected.part : (selected.part || '已导入') + ' / ' + selected.files.join(' + ');
-  $('#build-source').textContent = reportWatch ? '正在监听 · ' + reportWatch.handle.name
+  $('#build-source').textContent = reportWatch ? reportWatch.detail
     : customBuilds.length ? '已导入 ' + customBuilds.length + ' 组构建'
       : '终端版与两组项目归档可对照，支持导入或监听。';
   $('#build-table').replaceChildren(...all.map(item => {
@@ -283,7 +284,8 @@ function stopTemperatureWatch() {
 }
 function stopReportWatch() {
   reportWatch = null;
-  $('#rpt-watch').textContent = '监听目录';
+  $('#rpt-watch').textContent = '连接 Vivado 目录';
+  $('#vivado-connect').textContent = '连接 Vivado';
 }
 action('temp-watch', async () => {
   if (temperatureWatch) { stopTemperatureWatch(); renderTemperature(); notify('已停止监听温度文件。'); return; }
@@ -297,23 +299,20 @@ action('temp-watch', async () => {
   $('#temp-watch').textContent = '停止监听';
   acceptTemperature(record);
 });
-async function reportFiles(handle) {
-  const result = [];
-  for await (const entry of handle.values()) {
-    if (entry.kind === 'file' && /(?:timing|utilization).*\.rpt$/i.test(entry.name)) result.push(await entry.getFile());
-  }
-  const latest = pattern => result.filter(file => pattern.test(file.name)).sort((a, b) => b.lastModified - a.lastModified)[0];
-  return [latest(/timing/i), latest(/utilization/i)].filter(Boolean);
-}
-action('rpt-watch', async () => {
+async function connectVivado() {
   if (reportWatch) { stopReportWatch(); renderBuilds(); notify('已停止监听 Vivado 报告目录。'); return; }
   if (!window.showDirectoryPicker) throw new Error('当前浏览器无法监听目录，请用桌面版 Edge 或 Chrome，或选择导入报告。');
-  const handle = await window.showDirectoryPicker();
-  reportWatch = { handle, name: $('#build-name').value.trim() || handle.name, id: crypto.randomUUID(), stamp: '', candidate: '', busy: false };
+  const handle = await window.showDirectoryPicker({ id: 'vivado-project', mode: 'read' });
+  reportWatch = { handle, name: $('#build-name').value.trim(), id: crypto.randomUUID(), stamp: '', candidate: '',
+    busy: false, detail: '已连接 ' + handle.name + '，等待 Vivado 报告。' };
   $('#rpt-watch').textContent = '停止监听';
+  $('#vivado-connect').textContent = '断开 Vivado';
   renderBuilds();
   notify('正在监听「' + handle.name + '」。');
-});
+  void pollReports(reportWatch);
+}
+action('rpt-watch', connectVivado);
+action('vivado-connect', connectVivado);
 async function pollTemperature(watcher) {
   if (!watcher || watcher.busy) return;
   watcher.busy = true;
@@ -336,14 +335,17 @@ async function pollReports(watcher) {
   if (!watcher || watcher.busy) return;
   watcher.busy = true;
   try {
-    const files = await reportFiles(watcher.handle);
-    const stamp = files.map(signature).join('|');
+    const match = await findVivadoReports(watcher.handle);
+    if (!match || reportWatch !== watcher) return;
+    const { files, path } = match;
+    const stamp = path + '|' + files.map(signature).join('|');
     if (stamp && stamp !== watcher.stamp) {
       if (watcher.candidate === stamp) {
-        const record = await readReports(files, watcher.name, watcher.id);
+        const record = await readReports(files, watcher.name || path, watcher.id);
         if (reportWatch === watcher) {
           const first = !watcher.stamp;
           watcher.stamp = stamp;
+          watcher.detail = '正在监听 · ' + path;
           acceptReport(record, first);
         }
       }

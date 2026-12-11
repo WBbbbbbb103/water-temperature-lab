@@ -1,121 +1,234 @@
 import { deviation } from './data.mjs';
+import { connectFpga, packet } from './fpga-browser.mjs';
+import { measurement, openMchar, sampleMchar } from './mchar-browser.mjs';
 
 const $ = selector => document.querySelector(selector);
 const faults = ['正常', '测温反馈无效', '温度反馈超时', '超温', '联锁断开', '运行超时'];
+const phases = ['升温', '收功率', '回落', '保温'];
+const errors = ['已确认', 'FPGA 启动条件未满足。', '目标温度超出范围。', '控制器已经在运行。'];
 
 export function connectTerminal(updateChart) {
-  let bridge = null, bridgeSession, lastSample = 0, sending = false;
-  let feedRevision = 0;
-  const portDialog = $('#port-dialog');
-  const portPicker = $('#port-pick');
-  const local = location.protocol === 'http:' && location.hostname === '127.0.0.1';
+  let serial = null, serialText = '尚未连接 FPGA 串口', connecting = false, pending;
+  let status, statusAt = 0, commandSeq, sampleSeq = 0;
+  let source, sourceText = '请选择 MChar 正在写入 ComChart.db 的目录。';
+  let opening = false, selected = '', lastId = 0, sample, history = [], sampleId = 0;
+  let previousSource, previousFresh;
+  const channelPicker = $('#mchar-channel');
+
+  const board = () => serial && Date.now() - statusAt < 800 ? status : null;
+  const fresh = () => {
+    const age = sample ? Date.now() - sample.time : Infinity;
+    return age >= -500 && age < 1500 && sample.centi !== null;
+  };
+  const canStart = current => current?.heat_allowed && current.ready && !current.run && !current.fault && fresh();
   function render() {
-    const board = bridge?.board;
-    const difference = deviation(bridge?.latest_temperature, board?.target);
-    $('#board-target').textContent = board ? board.target.toFixed(2) + ' °C' : '—';
-    $('#board-deviation').textContent = difference === null ? '—' : (difference > 0 ? '+' : '') + difference.toFixed(2) + ' °C';
-    $('#board-duty').textContent = board ? board.duty + '%' : '—';
-    const detail = board
-      ? board.fault ? 'FPGA 故障 · ' + (faults[board.fault] || board.fault)
-        : !board.heat_allowed ? '监测固件 · 加热输出禁用'
-          : board.run ? (board.duty > 0 ? '运行中 · 加热输出' : '运行中 · 本帧 PWM 为零')
-            : !board.interlock ? 'FPGA 已连接 · 联锁断开'
-              : board.ready && bridge.fresh ? 'FPGA 已连接 · 可以启动' : 'FPGA 已连接 · 等待有效温度'
-      : bridge?.port || '请在连接设备的电脑上打开本机终端';
-    $('#control-status').textContent = detail;
-    $('#start-heat').disabled = sending || !(board?.heat_allowed && board.ready && !board.run && bridge.fresh && !board.fault);
-    $('#stop-heat').disabled = sending || !board;
+    const current = board();
+    const delta = deviation(fresh() ? sample.centi / 100 : null, current?.target);
+    $('#board-target').textContent = current ? current.target.toFixed(2) + ' °C' : '—';
+    $('#board-duty').textContent = current ? current.duty + '%' : '—';
+    $('#board-deviation').textContent = delta === null ? '—' : (delta > 0 ? '+' : '') + delta.toFixed(2) + ' °C';
+    $('#control-status').textContent = current
+      ? current.fault ? 'FPGA 故障 · ' + (faults[current.fault] || current.fault)
+        : current.run ? '运行中 · ' + phases[current.phase]
+          : !current.heat_allowed ? '监测固件 · 加热输出禁用'
+            : !current.interlock ? 'FPGA 已连接 · 联锁断开'
+              : canStart(current) ? 'FPGA 已连接 · 可以启动' : 'FPGA 已连接 · 等待有效温度'
+      : serialText;
+    $('#start-heat').disabled = !!pending || !canStart(current);
+    $('#stop-heat').disabled = !!pending || !current;
+    $('#open-ports').textContent = serial ? '断开 FPGA' : '连接 FPGA 串口';
+    $('#open-ports').disabled = connecting;
+    $('#mchar-connect').textContent = source ? '断开 MChar' : '连接 MChar';
+    $('#mchar-connect').disabled = opening;
   }
-  async function poll() {
-    let reset = false;
-    try {
-      const revision = feedRevision;
-      const response = await fetch('./api/state?after=' + lastSample, { cache: 'no-store', signal: AbortSignal.timeout(1600) });
-      if (!response.ok) throw Error();
-      const state = await response.json();
-      if (revision !== feedRevision) return;
-      if (bridgeSession !== state.session) {
-        reset = true;
-        bridgeSession = state.session;
-        if (lastSample) { lastSample = 0; state.points = []; }
-      }
-      if (state.points.length) lastSample = state.points.at(-1)[0];
-      bridge = state;
-    } catch {
-      bridge = null;
-    } finally {
-      updateChart(bridge, reset);
-      render();
-      setTimeout(poll, 500);
+  function emit(points = [], reset = false) {
+    const live = fresh();
+    if (points.length || reset || sourceText !== previousSource || live !== previousFresh) {
+      updateChart({ points, fresh: live, source: sourceText }, reset);
+      previousSource = sourceText;
+      previousFresh = live;
     }
   }
-  async function send(start) {
-    if (sending) return;
-    sending = true;
+  function setTemperatureSource(message) {
+    sourceText = message;
+    if (!source || !history.length) emit();
+  }
+
+  function onBoard(next) {
+    status = next;
+    statusAt = Date.now();
+    if (pending && next.ack_valid && next.ack === pending.sequence) pending.resolve(next);
     render();
-    const message = $('#heat-feedback');
-    message.textContent = '等待 FPGA 回执…';
-    message.hidden = false;
-    message.classList.remove('error');
+  }
+  $('#open-ports').onclick = async () => {
+    if (connecting) return;
+    if (!navigator.serial) {
+      serialText = '请在桌面版 Edge 或 Chrome 中连接 FPGA。';
+      render();
+      return;
+    }
+    connecting = true;
+    render();
     try {
-      const response = await fetch('./api/heat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ start, target: Number($('#target').value) }),
-        signal: AbortSignal.timeout(2200),
+      if (serial) { await serial.close(); return; }
+      const port = await navigator.serial.requestPort();
+      status = null;
+      commandSeq = undefined;
+      serial = await connectFpga(port, onBoard, error => {
+        serial = null;
+        status = null;
+        pending?.reject(Error('FPGA 串口已断开。'));
+        serialText = error ? 'FPGA 串口断开 · ' + error.message : 'FPGA 串口已断开';
+        render();
       });
-      const reply = await response.json();
-      if (!response.ok) throw new Error(reply.error);
-      if (bridge) bridge.board = reply.board;
-      message.textContent = start ? 'FPGA 已启动，目标 ' + reply.board.target.toFixed(2) + ' °C。' : 'FPGA 已确认停止。';
+      serialText = '串口已打开 · 等待 FPGA 状态帧';
     } catch (error) {
-      message.textContent = error.name === 'TimeoutError' ? '网页未收到回执，请查看板上状态。' : error.message;
-      message.classList.add('error');
+      if (error.name !== 'NotFoundError') serialText = '打开串口失败 · ' + error.message;
     } finally {
-      sending = false;
+      connecting = false;
+      render();
+    }
+  };
+
+  async function send(start) {
+    const current = board();
+    if (pending || !current || (start && !canStart(current))) return;
+    const value = start ? Math.round(Number($('#target').value) * 100) : 0;
+    if (start && !(value >= 6500 && value <= 7800)) return;
+    const sequence = (1 + (commandSeq ?? current.ack)) & 255;
+    commandSeq = sequence;
+    const feedback = $('#heat-feedback');
+    feedback.textContent = '等待 FPGA 回执…';
+    feedback.hidden = false;
+    feedback.classList.remove('error');
+    let timeout;
+    try {
+      const reply = new Promise((resolve, reject) => {
+        pending = { sequence, resolve, reject };
+        timeout = setTimeout(() => reject(Error('未收到 FPGA 命令回执，请查看板上状态。')), 1250);
+      });
+      render();
+      const link = serial;
+      const [response] = await Promise.all([reply, link.write(packet(2, sequence, value, Number(start)))]);
+      if (response.result) throw Error(errors[response.result] || 'FPGA 拒绝了命令。');
+      if (response.run !== start || (start && response.target !== value / 100)) throw Error('FPGA 回读状态与命令不同。');
+      feedback.textContent = start ? 'FPGA 已启动，目标 ' + response.target.toFixed(2) + ' °C。' : 'FPGA 已确认停止。';
+    } catch (error) {
+      feedback.textContent = error.message;
+      feedback.classList.add('error');
+    } finally {
+      clearTimeout(timeout);
+      pending = null;
       render();
     }
   }
   $('#heat-form').onsubmit = event => { event.preventDefault(); void send(true); };
   $('#stop-heat').onclick = () => { void send(false); };
-  function portFeedback(text) {
-    $('#port-feedback').textContent = text;
-    $('#port-feedback').hidden = !text;
+
+  function resetReadings() {
+    sample = null;
+    history = [];
+    lastId = 0;
   }
-  async function requestPorts(port) {
-    const options = port === undefined ? {} : {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ port }),
-    };
-    $('#apply-port').disabled = true;
-    $('#disconnect-port').disabled = true;
-    $('#refresh-ports').disabled = true;
-    try {
-      const response = await fetch(port === undefined ? './api/ports' : './api/port', { ...options, signal: AbortSignal.timeout(2200) });
-      const reply = await response.json();
-      if (!response.ok) throw Error(reply.error);
-      portPicker.replaceChildren(new Option('请选择 USB‑TTL 串口', '', !reply.selected, !reply.selected),
-        ...reply.ports.map(item => new Option(item.name + ' / ' + item.label, item.name, false, item.name === reply.selected)));
-      $('#disconnect-port').disabled = !reply.selected;
-      portFeedback(port === undefined
-        ? (reply.ports.length ? '' : '未发现串口。接上 USB‑TTL 适配器后刷新。')
-        : port ? '正在连接 ' + port + '，请查看终端状态。' : '已断开串口。');
-      if (port !== undefined) portDialog.close();
-    } catch (error) {
-      portFeedback(error.message);
-    } finally {
-      $('#refresh-ports').disabled = false;
-      $('#apply-port').disabled = !portPicker.value;
+
+  function updateChannels(channels, key) {
+    const signature = JSON.stringify(channels.map(row => [row.key, row.device_model, row.unit_name]));
+    if (channelPicker.dataset.keys !== signature) {
+      channelPicker.replaceChildren(new Option('选择测温通道', ''), ...channels.map(row =>
+        new Option((row.device_model || '仪表') + ' / 通道 ' + row.channel_no + ' / ' + row.unit_name, row.key)));
+      channelPicker.dataset.keys = signature;
     }
+    channelPicker.value = key;
+    channelPicker.hidden = channels.length < 2;
   }
-  $('#open-ports').hidden = !local;
-  $('#open-ports').onclick = () => { portDialog.showModal(); void requestPorts(); };
-  $('#refresh-ports').onclick = () => { void requestPorts(); };
-  $('#disconnect-port').onclick = () => { void requestPorts(''); };
-  $('#port-form').onsubmit = event => { event.preventDefault(); if (portPicker.value) void requestPorts(portPicker.value); };
-  portPicker.onchange = () => { $('#apply-port').disabled = !portPicker.value; };
+  channelPicker.onchange = () => {
+    selected = channelPicker.value;
+    if (source) source.stamp = '';
+    resetReadings();
+    emit([], true);
+  };
+
+  $('#mchar-connect').onclick = async () => {
+    if (opening) return;
+    if (source) {
+      source = null;
+      selected = '';
+      sample = null;
+      channelPicker.hidden = true;
+      setTemperatureSource('MChar 已断开，曲线保留本次记录。');
+      render();
+      return;
+    }
+    if (!window.showDirectoryPicker) {
+      setTemperatureSource('请选择桌面版 Edge 或 Chrome 连接 MChar。');
+      return;
+    }
+    opening = true;
+    render();
+    try {
+      const directory = await window.showDirectoryPicker({ id: 'mchar-data', mode: 'read' });
+      source = await openMchar(directory);
+      resetReadings();
+      setTemperatureSource('已连接 ' + directory.name + ' / ComChart.db，等待采样。');
+    } catch (error) {
+      if (error.name !== 'AbortError') setTemperatureSource(error.message);
+    } finally {
+      opening = false;
+      render();
+    }
+  };
+
+  async function poll() {
+    const connection = source;
+    const requestedChannel = selected;
+    let points = [], reset = false;
+    if (connection) {
+      try {
+        const result = await sampleMchar(connection, requestedChannel, lastId);
+        if (source === connection && requestedChannel === selected && result) {
+          const { channels, channel, rows } = result;
+          if (channel && channel.key !== selected) {
+            selected = channel.key;
+            resetReadings();
+            reset = true;
+          }
+          updateChannels(channels, selected);
+          if (!channel) {
+            sourceText = channels.length ? '请选择 MChar 测温通道。' : '请在 MChar 中连接仪表并开启实时采集。';
+          } else if (!rows.length) {
+            sourceText = '等待 MChar 写入新采样 · 通道 ' + channel.channel_no;
+          } else {
+            lastId = rows.at(-1).id;
+            const activeTarget = board()?.target ?? null;
+            for (const row of rows) {
+              const reading = measurement(row, channel.unit_name);
+              if (!Number.isFinite(reading.time)) continue;
+              if (reading.centi !== null) points.push([++sampleId, reading.time, reading.centi / 100, activeTarget]);
+              sample = reading;
+            }
+            if (sample) {
+              const age = Date.now() - sample.time;
+              if (age >= -500 && age < 1500 && serial) {
+                await serial.write(packet(1, sampleSeq++ & 255, sample.centi ?? 0, Number(sample.centi !== null)));
+              }
+              if (source === connection) sourceText = sample.centi === null
+                ? '请将 MChar 设为摄氏度并检查测温读数。'
+                : 'MChar · 通道 ' + channel.channel_no + (fresh() ? ' · 采集中' : ' · 等待新样本');
+            }
+          }
+          if (points.length && source === connection) history = history.concat(points).slice(-7200);
+        } else if (source === connection && sample && !fresh()) {
+          sourceText = '等待 MChar 写入新采样。';
+        }
+      } catch (error) {
+        if (source === connection && error.name !== 'NotReadableError') sourceText = 'MChar · ' + error.message;
+      }
+    }
+    if (source === connection) emit(points, reset);
+    render();
+    setTimeout(poll, 250);
+  }
   render();
-  if (local) void poll();
-  return () => { lastSample = 0; feedRevision++; };
+  void poll();
+  return () => emit(history, true);
 }

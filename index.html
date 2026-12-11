@@ -3,11 +3,11 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="ZYNQ7020 水温控制项目的在线仪表盘。查看温度、目标偏差和 Vivado 构建结果。">
+  <meta name="description" content="ZYNQ7020 水温控制实验台，从浏览器接入 MChar、FPGA 和 Vivado 工程。">
   <meta name="theme-color" content="#0d1b32">
   <title>水温控制实验台 | AI 芯动力工作室</title>
-  <link rel="stylesheet" href="./styles.css">
-  <script type="module" src="./app.mjs"></script>
+  <link rel="stylesheet" href="./styles.css?v=2">
+  <script type="module" src="./app.mjs?v=2"></script>
 </head>
 <body>
   <header class="masthead">
@@ -32,10 +32,10 @@
       <div class="hero-content">
         <span class="project-label">进阶式项目课 <span></span> FPGA 与温控</span>
         <h1 id="title">水温控制实验台</h1>
-        <p>查看 YET-610X 温度响应、目标偏差和 Vivado 实现结果。</p>
+        <p>接入 YET-610X 温度、FPGA 串口与 Vivado 工程，在同一页查看实验结果。</p>
         <div class="hero-actions">
           <a class="button primary" href="#thermal"><span class="icon" data-icon="trend"></span>查看实验数据</a>
-          <button class="button ghost" type="button" data-open="temperature">导入实验记录</button>
+          <a class="button ghost" href="#sources">连接实验设备</a>
         </div>
       </div>
       <div class="board-label" aria-hidden="true"><span></span>ZYNQ 7020<span></span></div>
@@ -48,11 +48,11 @@
       <div class="metric"><span class="metric-label"><span class="icon amber" data-icon="database"></span>温度采样点</span><strong id="metric-count">—</strong><small id="metric-count-note">本次记录</small></div>
     </section>
 
-    <section class="control-strip" id="control" aria-labelledby="control-title" hidden>
+    <section class="control-strip" id="control" aria-labelledby="control-title">
       <div class="control-heading">
         <span class="source-icon sea icon" data-icon="chip"></span>
-        <div><h2 id="control-title">加热控制</h2><p id="control-status">等待本机采集服务</p></div>
-        <button id="open-ports" class="link-button" type="button" hidden>选择串口</button>
+        <div><h2 id="control-title">FPGA 控制</h2><p id="control-status">尚未连接 FPGA 串口</p></div>
+        <button id="open-ports" class="link-button" type="button">连接 FPGA 串口</button>
       </div>
       <dl class="readbacks">
         <div><dt>板上目标</dt><dd id="board-target">—</dd></div>
@@ -117,16 +117,24 @@
       <div class="source-grid">
         <article class="source-card">
           <span class="source-icon blue icon" data-icon="thermometer"></span>
-          <div class="source-body"><h3>MChar 温度记录</h3><p id="temp-source">本机终端接入 MChar 数据库，也可导入温度记录。</p></div>
-          <button class="button small secondary" data-open="temperature">接入温度</button>
+          <div class="source-body"><h3>MChar 温度</h3><p id="temp-source">选择 MChar 正在写入 ComChart.db 的目录。</p>
+            <select id="mchar-channel" aria-label="MChar 测温通道" hidden></select>
+          </div>
+          <div class="source-actions">
+            <button class="button small solid" type="button" id="mchar-connect">连接 MChar</button>
+            <button class="link-button" data-open="temperature">导入记录</button>
+          </div>
         </article>
         <article class="source-card">
           <span class="source-icon sea icon" data-icon="chip"></span>
-          <div class="source-body"><h3>Vivado 构建报告</h3><p id="build-source">导入时序与资源报告，或监听报告目录。</p></div>
-          <button class="button small secondary" data-open="vivado">接入报告</button>
+          <div class="source-body"><h3>Vivado 工程</h3><p id="build-source">读取工程中已生成的时序与资源报告。</p></div>
+          <div class="source-actions">
+            <button class="button small solid" type="button" id="vivado-connect">连接 Vivado</button>
+            <button class="link-button" data-open="vivado">导入报告</button>
+          </div>
         </article>
       </div>
-      <p class="source-note">MChar 实时采集与 FPGA 加热控制使用接线电脑上的本机终端。</p>
+      <p class="source-note">使用桌面版 Edge 或 Chrome 授权串口和文件夹。实验文件在当前浏览器读取。</p>
     </section>
 
     <footer><span>AI 芯动力工作室</span><span>进阶式项目课 / ZYNQ7020 水温控制</span></footer>
@@ -159,11 +167,11 @@
         </details>
       </div>
       <div id="ingest-vivado" hidden>
-        <p>一次选中同一构建的时序与资源报告。监听目录时，请选择 Vivado 工程的 <code>reports</code> 文件夹。</p>
+        <p>导入同一构建的两份报告，或选择包含 .xpr 的工程目录、实现目录或 reports 目录。</p>
         <label>构建名称 <input id="build-name" placeholder="留空使用报告中的设计名称" autocomplete="off"></label>
         <div class="dialog-buttons">
           <button class="button solid" id="rpt-upload">导入 .rpt</button>
-          <button class="button secondary" id="rpt-watch">监听目录</button>
+          <button class="button secondary" id="rpt-watch">连接 Vivado 目录</button>
         </div>
       </div>
       <p id="ingest-status" class="feedback" role="status" hidden></p>
@@ -172,22 +180,6 @@
   <dialog id="build-dialog">
     <div class="dialog-head"><h2>Vivado 构建对比</h2><button class="close" data-close aria-label="关闭">×</button></div>
     <div class="dialog-body"><div class="table-scroll"><table><thead><tr><th>构建配置</th><th>WNS (ns)</th><th>WHS (ns)</th><th>LUT</th><th>FF</th><th>DSP</th></tr></thead><tbody id="build-table"></tbody></table></div></div>
-  </dialog>
-  <dialog id="port-dialog">
-    <div class="dialog-head"><h2>连接 FPGA 串口</h2><button class="close" data-close aria-label="关闭">×</button></div>
-    <div class="dialog-body">
-      <p>选择接到 FPGA 的 USB‑TTL 适配器。YET‑610X 由 MChar 读取。</p>
-      <form id="port-form">
-        <label for="port-pick">本机串口</label>
-        <select id="port-pick" required></select>
-        <div class="dialog-buttons">
-          <button class="button solid" type="submit" id="apply-port" disabled>连接所选串口</button>
-          <button class="button secondary" id="refresh-ports" type="button">刷新列表</button>
-          <button class="link-button" id="disconnect-port" type="button" disabled>断开串口</button>
-        </div>
-      </form>
-      <p class="feedback" id="port-feedback" role="status" hidden></p>
-    </div>
   </dialog>
   <input type="file" id="temperature-input" accept=".csv,.tsv,.txt" hidden>
   <input type="file" id="rpt-input" accept=".rpt,.txt" multiple hidden>
