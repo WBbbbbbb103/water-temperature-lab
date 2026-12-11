@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="ZYNQ7020 水温控制项目的在线仪表盘。查看温度、目标偏差和 Vivado 构建结果。">
+  <meta name="theme-color" content="#0d1b32">
+  <title>水温控制实验台 | AI 芯动力工作室</title>
+  <link rel="stylesheet" href="./styles.css">
+  <script type="module" src="./app.mjs"></script>
+</head>
+<body>
+  <header class="masthead">
+    <div class="shell bar">
+      <a class="brand" href="#overview" aria-label="AI 芯动力工作室，项目总览">
+        <span class="mark" aria-hidden="true"><i></i></span>
+        <span><strong>AI 芯动力</strong><small>工作室 / CHIP LAB</small></span>
+      </a>
+      <nav aria-label="实验台导航">
+        <a href="#overview" aria-current="location">项目总览</a>
+        <a href="#thermal">温度曲线</a>
+        <a href="#vivado">Vivado 报告</a>
+        <a href="#sources">数据接入</a>
+      </nav>
+      <button class="button small secondary" data-open="temperature"><span class="icon" data-icon="upload"></span>导入数据</button>
+    </div>
+  </header>
+
+  <main id="overview" class="shell">
+    <section class="hero" aria-labelledby="title">
+      <div class="hero-art" aria-hidden="true"></div>
+      <div class="hero-content">
+        <span class="project-label">进阶式项目课 <span></span> FPGA 与温控</span>
+        <h1 id="title">水温控制实验台</h1>
+        <p>查看 YET-610X 温度响应、目标偏差和 Vivado 实现结果。</p>
+        <div class="hero-actions">
+          <a class="button primary" href="#thermal"><span class="icon" data-icon="trend"></span>查看实验数据</a>
+          <button class="button ghost" type="button" data-open="temperature">导入实验记录</button>
+        </div>
+      </div>
+      <div class="board-label" aria-hidden="true"><span></span>ZYNQ 7020<span></span></div>
+    </section>
+
+    <section class="metric-strip" aria-label="实验概览">
+      <div class="metric"><span class="metric-label"><span class="icon blue" data-icon="thermometer"></span>最近温度</span><strong id="metric-temp">—</strong><small id="metric-temp-note">温度数据</small></div>
+      <div class="metric"><span class="metric-label"><span class="icon sea" data-icon="clock"></span>最差建立裕量</span><strong id="metric-wns">—</strong><small id="metric-wns-note">Vivado WNS</small></div>
+      <div class="metric"><span class="metric-label"><span class="icon purple" data-icon="chip"></span>LUT 使用率</span><strong id="metric-lut">—</strong><small id="metric-lut-note">片上逻辑资源</small></div>
+      <div class="metric"><span class="metric-label"><span class="icon amber" data-icon="database"></span>温度采样点</span><strong id="metric-count">—</strong><small id="metric-count-note">本次记录</small></div>
+    </section>
+
+    <section class="control-strip" id="control" aria-labelledby="control-title" hidden>
+      <div class="control-heading">
+        <span class="source-icon sea icon" data-icon="chip"></span>
+        <div><h2 id="control-title">加热控制</h2><p id="control-status">等待本机采集服务</p></div>
+        <button id="open-ports" class="link-button" type="button" hidden>选择串口</button>
+      </div>
+      <dl class="readbacks">
+        <div><dt>板上目标</dt><dd id="board-target">—</dd></div>
+        <div><dt>实时温差</dt><dd id="board-deviation">—</dd></div>
+        <div><dt title="板上回读的单个 100 ms PWM 帧占空比">本帧 PWM</dt><dd id="board-duty">—</dd></div>
+      </dl>
+      <form id="heat-form">
+        <label for="target">目标温度 (°C)</label>
+        <div class="heat-actions">
+          <input id="target" name="target" type="number" inputmode="decimal" min="65" max="78" step="0.01" value="72.00" required>
+          <button class="button solid" id="start-heat" type="submit" disabled>开始加热</button>
+          <button class="button stop" id="stop-heat" type="button" disabled>停止</button>
+        </div>
+      </form>
+      <p id="heat-feedback" class="heat-feedback" role="status" hidden></p>
+    </section>
+
+    <div class="dashboard">
+      <section class="panel thermal" id="thermal" aria-labelledby="thermal-title">
+        <div class="panel-head">
+          <div><div class="section-kicker"><span class="status-dot"></span> MChar</div><h2 id="thermal-title">温度响应</h2></div>
+          <span id="temp-badge" class="badge warm">演示数据</span>
+        </div>
+        <div class="plot-toolbar">
+          <div id="legend" class="legend"></div>
+          <div class="plot-controls">
+            <div class="segments" id="plot-mode" role="group" aria-label="曲线显示">
+              <button type="button" id="mode-temp" aria-pressed="true">温度</button>
+              <button type="button" id="mode-deviation" aria-pressed="false" title="实测温度减去目标温度">温差</button>
+            </div>
+            <div class="segments" id="ranges" role="group" aria-label="温度时间范围">
+              <button type="button" data-minutes="10" aria-pressed="false">10 分钟</button>
+              <button type="button" data-minutes="30" aria-pressed="false">30 分钟</button>
+              <button type="button" data-minutes="0" aria-pressed="true">全部</button>
+            </div>
+          </div>
+        </div>
+        <div class="plot"><canvas id="chart" tabindex="0" role="img" aria-label="水温记录折线图"></canvas><div id="tooltip" class="tooltip" hidden></div></div>
+        <div class="panel-foot">
+          <span id="temperature-summary"></span>
+          <div><button class="link-button" id="show-live" hidden>切回实时</button><button class="link-button" id="export"><span class="icon" data-icon="download"></span>导出 CSV</button></div>
+        </div>
+      </section>
+
+      <section class="panel fpga" id="vivado" aria-labelledby="vivado-title">
+        <div class="panel-head">
+          <div><div class="section-kicker"><span class="status-dot teal"></span> AMD Vivado</div><h2 id="vivado-title">FPGA 实现</h2></div>
+          <span id="timing-badge" class="badge mint"></span>
+        </div>
+        <div class="build-picker"><label for="profile">构建配置</label><select id="profile"></select></div>
+        <div class="timing">
+          <div><span>WNS <small>建立</small></span><strong id="wns"></strong></div>
+          <div><span>WHS <small>保持</small></span><strong id="whs"></strong></div>
+        </div>
+        <div id="resources" class="resources"></div>
+        <div class="panel-foot"><span id="build-meta"></span><button class="link-button" id="compare"><span class="icon" data-icon="table"></span>对比构建</button></div>
+      </section>
+    </div>
+
+    <section class="sources" id="sources" aria-labelledby="sources-title">
+      <div class="source-heading"><h2 id="sources-title">数据接入</h2><span>导入的记录保存在当前浏览器</span></div>
+      <div class="source-grid">
+        <article class="source-card">
+          <span class="source-icon blue icon" data-icon="thermometer"></span>
+          <div class="source-body"><h3>MChar 温度记录</h3><p id="temp-source">本机终端接入 MChar 数据库，也可导入温度记录。</p></div>
+          <button class="button small secondary" data-open="temperature">接入温度</button>
+        </article>
+        <article class="source-card">
+          <span class="source-icon sea icon" data-icon="chip"></span>
+          <div class="source-body"><h3>Vivado 构建报告</h3><p id="build-source">导入时序与资源报告，或监听报告目录。</p></div>
+          <button class="button small secondary" data-open="vivado">接入报告</button>
+        </article>
+      </div>
+      <p class="source-note">MChar 实时采集与 FPGA 加热控制使用接线电脑上的本机终端。</p>
+    </section>
+
+    <footer><span>AI 芯动力工作室</span><span>进阶式项目课 / ZYNQ7020 水温控制</span></footer>
+  </main>
+  <dialog id="ingest">
+    <div class="dialog-head"><h2>数据接入</h2><button class="close" data-close aria-label="关闭">×</button></div>
+    <div class="dialog-body">
+      <div class="segments tabs" role="group" aria-label="选择数据源">
+        <button data-tab="temperature" aria-pressed="true">MChar 温度</button>
+        <button data-tab="vivado" aria-pressed="false">Vivado 报告</button>
+      </div>
+      <div id="ingest-temperature">
+        <p>选择包含时间和摄氏温度的 CSV、TSV 或 TXT，也可直接导入本机服务记录的实验 CSV。</p>
+        <div class="columns">
+          <label>时间列 <input id="time-column" placeholder="自动识别，或填 1" autocomplete="off"></label>
+          <label>温度列 <input id="temp-column" placeholder="自动识别，或填 2" autocomplete="off"></label>
+        </div>
+        <div class="dialog-buttons">
+          <button class="button solid" id="temp-upload">导入文件</button>
+          <button class="button secondary" id="temp-watch">监听文件</button>
+          <button class="link-button" id="template">下载 CSV 模板</button>
+        </div>
+        <details>
+          <summary>通用串口</summary>
+          <p>支持每行一个摄氏温度，或每行按「时间,温度」输出的文本设备。</p>
+          <div class="dialog-buttons serial-buttons">
+            <label>波特率 <input type="number" id="baud" min="1" step="1" value="115200"></label>
+            <button class="button secondary" id="serial">连接串口</button>
+          </div>
+        </details>
+      </div>
+      <div id="ingest-vivado" hidden>
+        <p>一次选中同一构建的时序与资源报告。监听目录时，请选择 Vivado 工程的 <code>reports</code> 文件夹。</p>
+        <label>构建名称 <input id="build-name" placeholder="留空使用报告中的设计名称" autocomplete="off"></label>
+        <div class="dialog-buttons">
+          <button class="button solid" id="rpt-upload">导入 .rpt</button>
+          <button class="button secondary" id="rpt-watch">监听目录</button>
+        </div>
+      </div>
+      <p id="ingest-status" class="feedback" role="status" hidden></p>
+    </div>
+  </dialog>
+  <dialog id="build-dialog">
+    <div class="dialog-head"><h2>Vivado 构建对比</h2><button class="close" data-close aria-label="关闭">×</button></div>
+    <div class="dialog-body"><div class="table-scroll"><table><thead><tr><th>构建配置</th><th>WNS (ns)</th><th>WHS (ns)</th><th>LUT</th><th>FF</th><th>DSP</th></tr></thead><tbody id="build-table"></tbody></table></div></div>
+  </dialog>
+  <dialog id="port-dialog">
+    <div class="dialog-head"><h2>连接 FPGA 串口</h2><button class="close" data-close aria-label="关闭">×</button></div>
+    <div class="dialog-body">
+      <p>选择接到 FPGA 的 USB‑TTL 适配器。YET‑610X 由 MChar 读取。</p>
+      <form id="port-form">
+        <label for="port-pick">本机串口</label>
+        <select id="port-pick" required></select>
+        <div class="dialog-buttons">
+          <button class="button solid" type="submit" id="apply-port" disabled>连接所选串口</button>
+          <button class="button secondary" id="refresh-ports" type="button">刷新列表</button>
+          <button class="link-button" id="disconnect-port" type="button" disabled>断开串口</button>
+        </div>
+      </form>
+      <p class="feedback" id="port-feedback" role="status" hidden></p>
+    </div>
+  </dialog>
+  <input type="file" id="temperature-input" accept=".csv,.tsv,.txt" hidden>
+  <input type="file" id="rpt-input" accept=".rpt,.txt" multiple hidden>
+  <p class="toast" id="toast" role="status" hidden></p>
+</body>
+</html>
