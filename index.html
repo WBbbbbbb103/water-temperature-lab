@@ -7,7 +7,7 @@
   <meta name="theme-color" content="#0d1b32">
   <title>水温控制实验台 | AI 芯动力工作室</title>
   <link rel="stylesheet" href="./styles.css?v=2">
-  <script type="module" src="./app.mjs?v=2"></script>
+  <script type="module" src="./app.mjs?v=3"></script>
 </head>
 <body>
   <header class="masthead">
@@ -36,6 +36,7 @@
         <div class="hero-actions">
           <a class="button primary" href="#thermal"><span class="icon" data-icon="trend"></span>查看实验数据</a>
           <a class="button ghost" href="#sources">连接实验设备</a>
+          <a class="button ghost" href="./history.html">实验回看与远程查看</a>
         </div>
       </div>
       <div class="board-label" aria-hidden="true"><span></span>ZYNQ 7020<span></span></div>
@@ -119,6 +120,7 @@
           <span class="source-icon blue icon" data-icon="thermometer"></span>
           <div class="source-body"><h3>MChar 温度</h3><p id="temp-source">选择 MChar 正在写入 ComChart.db 的目录。</p>
             <select id="mchar-channel" aria-label="MChar 测温通道" hidden></select>
+            <button type="button" class="link-button" id="display-celsius" hidden>已确认仪表为 °C，仅用于显示</button>
           </div>
           <div class="source-actions">
             <button class="button small solid" type="button" id="mchar-connect">连接 MChar</button>

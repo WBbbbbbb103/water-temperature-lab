@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="ZYNQ7020 水温控制实验台，从浏览器接入 MChar、FPGA 和 Vivado 工程。">
+  <meta name="theme-color" content="#0d1b32">
+  <title>实测记录 | AI 芯动力工作室</title>
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; style-src 'self' 'unsafe-inline'">
+  <link rel="stylesheet" href="./styles.css?v=3">
+  <link rel="stylesheet" href="./history.css?v=3">
+  <script type="module" src="./history.mjs?v=3"></script>
+</head>
+<body>
+  <header class="masthead">
+    <div class="shell bar">
+      <a class="brand" href="./" aria-label="AI 芯动力工作室，项目总览">
+        <span class="mark" aria-hidden="true"><i></i></span>
+        <span><strong>AI 芯动力</strong><small>工作室 / CHIP LAB</small></span>
+      </a>
+      <nav aria-label="实验台导航">
+        <a href="./">返回实验台</a>
+        <a href="#thermal">温度曲线</a>
+        <a href="#vivado">Vivado 报告</a>
+        <a href="#sources">实验记录</a>
+      </nav>
+      <button class="button small secondary" data-open="temperature"><span class="icon" data-icon="upload"></span>打开记录</button>
+    </div>
+  </header>
+
+  <main id="overview" class="shell">
+    <section class="hero" aria-labelledby="title">
+      <div class="hero-art" aria-hidden="true"></div>
+      <div class="hero-content">
+        <span class="project-label">实验记录 <span></span> MChar × Vivado</span>
+        <h1 id="title">水温实验回看</h1>
+        <p>打开 Vivado 桥接 CSV 或本机快照，核对温度、占空比与首次达标时间。</p>
+        <div class="hero-actions">
+          <a class="button primary" href="#thermal"><span class="icon" data-icon="trend"></span>查看实验数据</a>
+          <a class="button ghost" href="#sources">检查反馈记录</a>
+          <a class="button ghost" href="#remote">远程查看</a>
+        </div>
+      </div>
+      <div class="board-label" aria-hidden="true"><span></span>ZYNQ 7020<span></span></div>
+    </section>
+
+    <section class="metric-strip" aria-label="实验概览">
+      <div class="metric"><span class="metric-label"><span class="icon blue" data-icon="thermometer"></span>最近温度</span><strong id="metric-temp">—</strong><small id="metric-temp-note">温度数据</small></div>
+      <div class="metric"><span class="metric-label"><span class="icon sea" data-icon="clock"></span>最差建立裕量</span><strong id="metric-wns">—</strong><small id="metric-wns-note">Vivado WNS</small></div>
+      <div class="metric"><span class="metric-label"><span class="icon purple" data-icon="chip"></span>LUT 使用率</span><strong id="metric-lut">—</strong><small id="metric-lut-note">片上逻辑资源</small></div>
+      <div class="metric"><span class="metric-label"><span class="icon amber" data-icon="database"></span>温度采样点</span><strong id="metric-count">—</strong><small id="metric-count-note">本次记录</small></div>
+    </section>
+
+    <section class="control-strip" id="control" aria-labelledby="control-title">
+      <div class="control-heading">
+        <span class="source-icon sea icon" data-icon="chip"></span>
+        <div><h2 id="control-title">FPGA 记录</h2><p id="control-status">等待日志</p></div>
+        <button id="open-ports" class="link-button" type="button">监听本机文件</button>
+      </div>
+      <dl class="readbacks">
+        <div><dt>本次目标</dt><dd id="board-target">—</dd></div>
+        <div><dt>温差</dt><dd id="board-deviation">—</dd></div>
+        <div><dt title="最近一条 VIO 日志记录的前一周期占空比">最近 PWM</dt><dd id="board-duty">—</dd></div>
+      </dl>
+      <div><button class="button solid" id="open-record">打开 CSV 或 JSON</button></div>
+      <p id="heat-feedback" class="heat-feedback" role="status"></p>
+    </section>
+
+    <div class="dashboard">
+      <section class="panel thermal" id="thermal" aria-labelledby="thermal-title">
+        <div class="panel-head">
+          <div><div class="section-kicker"><span class="status-dot"></span> MChar</div><h2 id="thermal-title">温度响应</h2></div>
+          <span id="temp-badge" class="badge warm">等待记录</span>
+        </div>
+        <div class="plot-toolbar">
+          <div id="legend" class="legend"></div>
+          <div class="plot-controls">
+            <div class="segments" id="plot-mode" role="group" aria-label="曲线显示">
+              <button type="button" id="mode-temp" data-mode="0" aria-pressed="true">温度</button>
+              <button type="button" id="mode-deviation" data-mode="1" aria-pressed="false" title="实测温度减去目标温度">温差</button><button data-mode="2" aria-pressed="false">PWM</button>
+            </div>
+            <div class="segments" id="ranges" role="group" aria-label="温度时间范围">
+              <button data-minutes="2" aria-pressed="false">2 分钟</button><button type="button" data-minutes="10" aria-pressed="false">10 分钟</button>
+              <button type="button" data-minutes="30" aria-pressed="false">30 分钟</button>
+              <button type="button" data-minutes="0" aria-pressed="true">全部</button>
+            </div>
+          </div>
+        </div>
+        <div class="plot"><canvas id="chart" tabindex="0" role="img" aria-label="水温记录折线图"></canvas><div id="tooltip" class="tooltip" hidden></div></div>
+        <div class="panel-foot">
+          <span id="temperature-summary"></span>
+          <div><button class="link-button" id="show-live" hidden>切回实时</button><button class="link-button" id="export"><span class="icon" data-icon="download"></span>导出 CSV</button></div>
+        </div>
+      </section>
+
+      <section class="panel fpga" id="vivado" aria-labelledby="vivado-title">
+        <div class="panel-head">
+          <div><div class="section-kicker"><span class="status-dot teal"></span> AMD Vivado</div><h2 id="vivado-title">FPGA 实现</h2></div>
+          <span id="timing-badge" class="badge mint"></span>
+        </div>
+        <div class="build-picker"><label for="profile">构建配置</label><select id="profile"></select></div>
+        <div class="timing">
+          <div><span>WNS <small>建立</small></span><strong id="wns"></strong></div>
+          <div><span>WHS <small>保持</small></span><strong id="whs"></strong></div>
+        </div>
+        <div id="resources" class="resources"></div>
+        <div class="panel-foot"><span id="build-meta"></span><button class="link-button" id="compare"><span class="icon" data-icon="table"></span>报告详情</button></div>
+      </section>
+    </div>
+
+    <section class="panel detail" id="sources">
+<div class="source-heading"><h2>实验记录</h2><span id="origin"></span></div>
+<p class="fine" id="sync"></p>
+<div class="table-scroll"><table><thead><tr><th>区间</th><th>首次越过</th><th>至达标</th><th>平均 PWM</th><th>反馈覆盖</th></tr></thead><tbody id="segments"></tbody></table></div>
+<p class="fine" id="quality"></p>
+<details open><summary>启停与故障记录</summary><div class="table-scroll"><table><thead><tr><th>时间</th><th>水温</th><th>室温</th><th>前一周期 PWM</th><th>板端状态</th></tr></thead><tbody id="events"></tbody></table></div></details>
+<details id="reports"><summary>Vivado 报告详情</summary><p id="files" class="fine"></p></details>
+<p class="fine" id="message" role="status">可打开桥接程序生成的 CSV，或选择本机采集工具的 live.json 同时查看温度与实现报告。数据仅在浏览器中读取。</p>
+</section>
+<section class="panel detail" id="remote" aria-labelledby="remote-title">
+  <div class="source-heading"><h2 id="remote-title">远程查看</h2><span id="link-status" role="status">未连接</span></div>
+  <p class="fine">两台电脑在此页配对。实验台先打开或监听记录，另一端可查看最近 10 分钟的水温、目标、PWM 和故障。只读连接，不能启动或停止加热。</p>
+  <details id="pair">
+    <summary>配对两台电脑</summary>
+    <p class="fine">请通过私聊交换邀请和应答，内容包含网络地址。两端通过语音核对校验码后再确认共享。刷新、断线或切换记录会结束会话。</p>
+    <label class="fine"><input type="checkbox" id="stun"> 跨网络尝试直连，允许联系 Google STUN 获取公网地址。受限网络可能无法连接。</label>
+    <div class="pair-grid">
+      <div>
+        <h3>实验台</h3>
+        <button class="button small solid" id="offer">生成邀请</button>
+        <p class="fine">把生成的邀请发给查看端。收到应答后，粘贴到下方并应用。</p>
+      </div>
+      <div>
+        <h3>查看端</h3>
+        <button class="button small secondary" id="answer">接收邀请并生成应答</button>
+        <p class="fine">先把邀请粘贴到下方，再生成应答并发回实验台。</p>
+      </div>
+      <label>收到的邀请或应答<textarea id="received" spellcheck="false" autocomplete="off" maxlength="32768"></textarea>
+        <button class="button small secondary" id="apply">实验台应用应答</button></label>
+      <label>发给对方的配对信息<textarea id="outgoing" readonly></textarea>
+        <button class="button small secondary" id="copy">复制配对信息</button></label>
+    </div>
+    <div class="hero-actions"><strong id="code">等待配对</strong><button id="confirm-peer" class="button small solid" disabled>校验码一致，确认连接</button><button class="button small secondary" id="disconnect">断开</button></div>
+    <p class="fine" id="peer-message" role="alert">不会发送数据库、文件路径或工程源码。请勿公开配对信息。</p>
+  </details>
+</section>
+
+<footer><span>AI 芯动力工作室</span><span>只读回看 · 不发送控制指令</span></footer></main>
+<input id="pick" type="file" accept="application/json,.json,text/csv,.csv" hidden>
+</body></html>

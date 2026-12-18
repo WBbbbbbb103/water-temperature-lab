@@ -1,5 +1,6 @@
 function kind(name) {
   if (!/\.rpt$/i.test(name)) return '';
+  if (/clock[_ -]?utilization/i.test(name)) return '';
   if (/timing(?:[_ -]?summary)?/i.test(name)) return 'timing';
   return /utilization/i.test(name) ? 'utilization' : '';
 }
@@ -17,8 +18,10 @@ async function readFolder(folder, path, candidates, depth, outputTree = false) {
     }
   }
   const select = list => list.sort((a, b) => {
-    const routed = file => /routed/i.test(file.name) ? 1 : 0;
-    return routed(b) - routed(a) || b.lastModified - a.lastModified;
+    const rank = file => /(?:timing_summary_routed|utilization_routed)\.rpt$/i.test(file.name) ? 3
+      : /(?:timing_summary|utilization_placed)\.rpt$/i.test(file.name) ? 2
+      : /routed/i.test(file.name) ? 1 : 0;
+    return rank(b) - rank(a) || b.lastModified - a.lastModified;
   })[0];
   const files = [select(timing), select(utilization)].filter(Boolean);
   if (files.length) candidates.push({

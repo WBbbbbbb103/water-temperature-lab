@@ -14,13 +14,24 @@ export function connectTerminal(updateChart) {
   let opening = false, selected = '', lastId = 0, sample, history = [], sampleId = 0;
   let previousSource, previousFresh;
   const channelPicker = $('#mchar-channel');
+  const displayCelsius = $('#display-celsius');
+  let displayOnlyKey = '';
+  displayCelsius.onclick = () => {
+    if (!source || !selected || displayCelsius.hidden) return;
+    displayOnlyKey = selected;
+    displayCelsius.hidden = true;
+    source.stamp = '';
+    resetReadings();
+    emit([], true);
+  };
 
   const board = () => serial && Date.now() - statusAt < 800 ? status : null;
   const fresh = () => {
     const age = sample ? Date.now() - sample.time : Infinity;
     return age >= -500 && age < 1500 && sample.centi !== null;
   };
-  const canStart = current => current?.heat_allowed && current.ready && !current.run && !current.fault && fresh();
+  const canStart = current => current?.heat_allowed && current.interlock && current.ready &&
+    !current.run && !current.fault && fresh() && sample.verifiedUnit;
   function render() {
     const current = board();
     const delta = deviation(fresh() ? sample.centi / 100 : null, current?.target);
@@ -142,6 +153,8 @@ export function connectTerminal(updateChart) {
     channelPicker.hidden = channels.length < 2;
   }
   channelPicker.onchange = () => {
+    displayOnlyKey = '';
+    displayCelsius.hidden = true;
     selected = channelPicker.value;
     if (source) source.stamp = '';
     resetReadings();
@@ -152,6 +165,8 @@ export function connectTerminal(updateChart) {
     if (opening) return;
     if (source) {
       source = null;
+      displayOnlyKey = '';
+      displayCelsius.hidden = true;
       selected = '';
       sample = null;
       channelPicker.hidden = true;
@@ -188,32 +203,42 @@ export function connectTerminal(updateChart) {
         if (source === connection && requestedChannel === selected && result) {
           const { channels, channel, rows } = result;
           if (channel && channel.key !== selected) {
+            displayOnlyKey = '';
             selected = channel.key;
             resetReadings();
             reset = true;
           }
           updateChannels(channels, selected);
+          const noUnit = !!channel && !String(channel.unit_name ?? '').trim();
+          if (!noUnit) displayOnlyKey = '';
+          const displayOnly = noUnit && selected === displayOnlyKey;
+          displayCelsius.hidden = !noUnit || displayOnly;
+          if (!channel || noUnit) sample = null;
           if (!channel) {
             sourceText = channels.length ? '请选择 MChar 测温通道。' : '请在 MChar 中连接仪表并开启实时采集。';
+          } else if (noUnit && !displayOnly) {
+            sourceText = '该通道未记录单位。请核对仪表，确认后仅显示曲线，禁止串口控制。';
           } else if (!rows.length) {
             sourceText = '等待 MChar 写入新采样 · 通道 ' + channel.channel_no;
           } else {
             lastId = rows.at(-1).id;
-            const activeTarget = board()?.target ?? null;
+            const activeTarget = displayOnly ? null : board()?.target ?? null;
             for (const row of rows) {
-              const reading = measurement(row, channel.unit_name);
+              const reading = measurement(row, displayOnly ? '°C' : channel.unit_name);
+              reading.verifiedUnit = !displayOnly;
               if (!Number.isFinite(reading.time)) continue;
               if (reading.centi !== null) points.push([++sampleId, reading.time, reading.centi / 100, activeTarget]);
               sample = reading;
             }
             if (sample) {
               const age = Date.now() - sample.time;
-              if (age >= -500 && age < 1500 && serial) {
+              if (age >= -500 && age < 1500 && serial && sample.verifiedUnit && board()) {
                 await serial.write(packet(1, sampleSeq++ & 255, sample.centi ?? 0, Number(sample.centi !== null)));
               }
               if (source === connection) sourceText = sample.centi === null
                 ? '请将 MChar 设为摄氏度并检查测温读数。'
-                : 'MChar · 通道 ' + channel.channel_no + (fresh() ? ' · 采集中' : ' · 等待新样本');
+                : 'MChar · 通道 ' + channel.channel_no + (displayOnly ? ' · 手动确认 °C，仅显示' : '') +
+                  (fresh() ? ' · 采集中' : ' · 等待新样本');
             }
           }
           if (points.length && source === connection) history = history.concat(points).slice(-7200);

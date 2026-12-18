@@ -88,8 +88,35 @@ function parseTerminalLog(rows, header, firstRow) {
   return { points, absolute: true, missing };
 }
 
+// JTAG/VIO bridge logs contain one build, temperatures in 0.01 °C and
+// previous-cycle PWM in ticks. Do not substitute zero for missing feedback.
+export function parseBridge(text) {
+  if (!/sample_epoch_ms/i.test(text.split(/\r?\n/, 1)[0])) return null;
+  const [head, ...lines] = delimited(text.replace(/^\uFEFF/, ''), ',');
+  const fields = ['sample_epoch_ms','temp_centi','delivered','build','target_centi',
+    'duty_ticks_before','ambient_centi','run_request','fault_reason'].map(key => head.indexOf(key));
+  if (fields.includes(-1)) return null;
+  const byTime = new Map();
+  let id, target, missing = 0;
+  for (const row of lines) {
+    const [ts, raw, ok, build, set, pwm, ambient, run, fault] = fields.map(i => row[i]);
+    if (ok !== '1' || !/^\d{13}$/.test(ts) || !/^-?\d+$/.test(raw) ||
+        !/^\d+$/.test(set) || !/^[0-9a-f]{8}$/i.test(build)) { missing++; continue; }
+    if (id && (id !== build || target !== +set / 100)) throw Error('请分别导入不同构建或目标的记录。');
+    id = build; target = +set / 100;
+    const duty = /^\d+$/.test(pwm) && +pwm <= 10000 ? +pwm / 100 : null;
+    const room = /^-?\d+$/.test(ambient) && +ambient ? +ambient / 100 : null;
+    byTime.set(+ts, [+ts, +raw / 100, duty, room, /^[01]$/.test(run) ? +run : null,
+      /^\d+$/.test(fault) ? +fault : null]);
+  }
+  if (!byTime.size) throw Error('没有可用的桥接记录。');
+  return {id, target, points:[...byTime.values()].sort((a,b) => a[0] - b[0]), missing};
+}
+
 export function parseTemperature(text, options = {}) {
   text = text.replace(/^\uFEFF/, '');
+  const bridge = parseBridge(text);
+  if (bridge) return {points:bridge.points.map(([time,c]) => [time,c,bridge.target,null]), absolute:true, missing:bridge.missing};
   const timeName = options.time?.trim() || '';
   const tempName = options.temp?.trim() || '';
   const ti = explicitIndex(timeName), vi = explicitIndex(tempName);

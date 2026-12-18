@@ -19,7 +19,7 @@ export function formatTime(time, absolute, full = false) {
 
 export function setupChart(canvas, tooltip) {
   const ctx = canvas.getContext('2d');
-  let points = [], active = -1, absolute = false, showDeviation = false, view;
+  let points = [], active = -1, absolute = false, showDeviation = false, showDuty = false, view;
   function draw() {
     const width = canvas.clientWidth, height = canvas.clientHeight;
     if (!width || !height) return;
@@ -53,7 +53,7 @@ export function setupChart(canvas, tooltip) {
     ctx.font = '12px "IBM Plex Mono", Consolas, monospace';
     ctx.fillStyle = '#586a81';
     ctx.textAlign = 'left';
-    ctx.fillText(showDeviation ? 'Δ°C' : '°C', 12, 15);
+    ctx.fillText(showDuty ? '%' : showDeviation ? 'Δ°C' : '°C', 12, 15);
     for (let v = low; v <= high + step * .001; v += step) {
       const py = y(v);
       ctx.strokeStyle = '#e8edf5'; ctx.lineWidth = 1;
@@ -69,7 +69,7 @@ export function setupChart(canvas, tooltip) {
       ctx.textAlign = i === 0 && ticks ? 'left' : i === ticks && ticks ? 'right' : 'center';
       ctx.fillText(formatTime(t, absolute, absolute && timeSpan > 86400000), px, bottom + 21);
     }
-    if (!showDeviation) {
+    if (!showDeviation && !points.some(p => p[1] == null)) {
       const tempFill = ctx.createLinearGradient(0, top, 0, bottom);
       tempFill.addColorStop(0, '#3277ee30'); tempFill.addColorStop(1, '#3277ee03');
       ctx.beginPath();
@@ -87,7 +87,7 @@ export function setupChart(canvas, tooltip) {
         if (connected) ctx.lineTo(x(point[0]), y(value));
         else {
           ctx.moveTo(x(point[0]), y(value));
-          if (showDeviation && column === 1) ctx.fillRect(x(point[0]) - 1.5, y(value) - 1.5, 3, 3);
+          if ((showDeviation || showDuty) && column === 1) ctx.fillRect(x(point[0]) - 1.5, y(value) - 1.5, 3, 3);
         }
         connected = true;
       }
@@ -104,7 +104,8 @@ export function setupChart(canvas, tooltip) {
       }
       ctx.fillStyle = '#2867db'; ctx.beginPath(); ctx.arc(px, py, 4, 0, Math.PI * 2); ctx.fill();
       if (point) {
-        tooltip.textContent = formatTime(sample[0], absolute, true) + '　' + sample[1].toFixed(2) + ' °C';
+        tooltip.textContent = formatTime(sample[0], absolute, true) + '　' + sample[1].toFixed(2) +
+          (showDuty ? ' %' : ' °C') + (!showDuty && Number.isFinite(sample[4]) ? '　PWM ' + sample[4].toFixed(2) + '%' : '');
         tooltip.hidden = false;
         tooltip.style.left = Math.max(0, Math.min(px + 10, width - tooltip.offsetWidth - 4)) + 'px';
         tooltip.style.top = Math.max(0, py - tooltip.offsetHeight - 8) + 'px';
@@ -136,10 +137,11 @@ export function setupChart(canvas, tooltip) {
     active = Math.max(0, Math.min(points.length - 1, active + (event.key === 'ArrowRight' ? 1 : -1)));
     draw();
   });
-  return (next, useAbsolute, useDeviation = false) => {
+  return (next, useAbsolute, useDeviation = false, useDuty = false) => {
     points = next;
     absolute = useAbsolute;
     showDeviation = useDeviation;
+    showDuty = useDuty;
     active = -1;
     draw();
   };
