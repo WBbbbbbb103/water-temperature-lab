@@ -145,5 +145,5 @@ $('#open-ports').onclick=async()=>{
 };
 put('control-status','等待打开实验记录');
 for(const e of $$('[data-minutes],[data-mode],#export'))e.disabled=true;
-setInterval(poll,2000);
+setInterval(poll,400);
 if(location.hash==='#remote')$('#pair').open=true;

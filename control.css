@@ -1,0 +1,21 @@
+.wc-intro,.wc-actions,.wc-layout,.wc-values{display:flex;align-items:center;gap:18px}
+.wc-intro{justify-content:space-between;padding:34px 0 22px}
+.wc-intro h1{font-size:clamp(26px,3.6vw,42px);margin:8px 0 0;letter-spacing:-.025em}
+.wc-values{display:grid;grid-template-columns:repeat(4,1fr);padding:22px;color:#546982}
+.wc-values div+div{border-left:1px solid #dae3ed;padding-left:20px}
+.wc-values strong{display:block;color:#172942;font:500 clamp(20px,2.4vw,34px) ui-monospace,monospace;margin-top:10px}
+.wc-layout{display:grid;grid-template-columns:1.65fr 1fr;align-items:stretch;margin:20px 0}
+.wc-layout>.panel{min-width:0;margin:0;padding:24px}
+.wc-layout .source-heading{margin-bottom:22px;gap:12px}
+.wc-layout label,.wc-layout p,.wc-note,#fresh{font-size:15px;line-height:1.65;color:#495f79}
+.wc-plot{position:relative;height:290px}
+#plot{width:100%;height:100%;display:block}
+#tip{position:absolute;background:#fff;border:1px solid #dae3ed;border-radius:8px;padding:10px;pointer-events:none}
+#goal{width:100%;border:1px solid #c4d3e5;border-radius:8px;font-size:22px;padding:12px;margin-top:6px}
+#state,#fresh{color:#11675f}
+.wc-actions{gap:10px;flex-wrap:wrap}
+.wc-actions button{flex:1}
+#stop{color:white;background:#b62932}
+#grant[hidden]{display:none}
+button:disabled{opacity:.48;cursor:not-allowed}
+@media(max-width:850px){.wc-layout{grid-template-columns:1fr}.wc-values{grid-template-columns:1fr 1fr}.wc-values div+div{border:0;padding:0}.wc-intro{align-items:flex-start;flex-direction:column}.wc-layout>.panel{padding:16px}}

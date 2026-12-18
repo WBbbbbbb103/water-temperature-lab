@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="ZYNQ7020 水温控制实验台，从浏览器接入 MChar、FPGA 和 Vivado 工程。">
+  <meta name="theme-color" content="#0d1b32">
+  <title>通用温控 | AI 芯动力工作室</title>
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; style-src 'self' 'unsafe-inline'">
+  <link rel="stylesheet" href="./styles.css?v=3">
+  <link rel="stylesheet" href="./history.css?v=3">
+  <script type="module" src="./control.mjs?v=1"></script>
+<link rel="stylesheet" href="./control.css?v=1">
+</head>
+<body>
+  <header class="masthead">
+    <div class="shell bar">
+      <a class="brand" href="./" aria-label="AI 芯动力工作室，项目总览">
+        <span class="mark" aria-hidden="true"><i></i></span>
+        <span><strong>AI 芯动力</strong><small>工作室 / CHIP LAB</small></span>
+      </a>
+      <nav aria-label="实验台导航">
+        <a href="./">返回实验台</a>
+
+        <a href="./history.html">实测记录</a><a href="#remote">远程配对</a></nav>
+      <button id="link" class="button solid">连接实验台</button>
+    </div></header>
+  <main class="shell">
+    <section class="wc-intro"><div><span class="project-label">WEB1 · FPGA × MChar</span>
+    <h1>双路水温控制</h1></div><span id="fresh" role="status">等待板端数据</span></section>
+    <section class="panel wc-values">
+      <div>实测水温<strong id="water">—</strong></div>
+      <div>板上锁定目标<strong id="target">—</strong></div>
+      <div>实测温差<strong id="gap">—</strong></div>
+      <div>实际 PWM<strong id="pwm">—</strong></div>
+    </section>
+    <div class="wc-layout">
+      <section class="panel detail">
+        <div class="source-heading"><h2>温度响应</h2><button id="mode" class="button small secondary">查看 PWM</button></div>
+        <div class="wc-plot"><canvas id="plot"></canvas><div id="tip" hidden></div></div>
+        <p class="fine" id="info">等待实时样本 · 不使用演示数据</p>
+      </section>
+      <section class="panel detail">
+        <div class="source-heading"><h2>加热控制</h2><strong id="state">未连接</strong></div>
+        <label for="goal">下次目标温度（40.00–88.00 ℃）</label>
+        <input type="number" id="goal" min="40" max="88" step="0.01" required placeholder="输入目标温度">
+        <p class="fine" id="limit">启动后锁定目标，停机后可重新设置。</p>
+        <div class="wc-actions">
+          <button class="button solid" id="start" disabled>启动加热</button>
+          <button class="button" id="stop" disabled>停止加热</button>
+        </div>
+        <p id="msg" role="alert">本机连接请选择 Vivado 提示的 web_link 文件夹。远程端请在下方配对。</p>
+        <button id="grant" class="button secondary small" hidden disabled>批准本轮远程目标</button>
+        <p class="fine" id="proposal"></p>
+      </section>
+    </div>
+    <p class="wc-note">现场确认水位、搅拌和独立断电保护，按板上 RUN 键授权 30 秒。运行中再按可停机。单轮限时 30 分钟。网页指令随下一次采样生效，紧急情况请现场断电。</p>
+<section class="panel detail" id="remote" aria-labelledby="remote-title">
+  <div class="source-heading"><h2 id="remote-title">远程配对</h2><span id="link-status" role="status">未连接</span></div>
+  <p class="fine">两端核对校验码后，远程端可查看数据、提议目标和请求停止。实验台按键并批准本次目标后，远程端才能启动。请保持两端页面打开并在前台。</p>
+  <details id="pair">
+    <summary>配对两台电脑</summary>
+    <p class="fine">请通过私聊交换邀请和应答，内容包含网络地址。两端通过语音核对校验码后再确认共享。刷新、断线或切换页面可能中断控制。</p>
+    <label class="fine"><input type="checkbox" id="stun"> 跨网络尝试直连，允许联系 Google STUN 获取公网地址。受限网络可能无法连接。</label>
+    <div class="pair-grid">
+      <div>
+        <h3>实验台</h3>
+        <button class="button small solid" id="offer">生成邀请</button>
+        <p class="fine">把生成的邀请发给远程端。收到应答后，粘贴到下方并应用。</p>
+      </div>
+      <div>
+        <h3>远程端</h3>
+        <button class="button small secondary" id="answer">接收邀请并生成应答</button>
+        <p class="fine">先把邀请粘贴到下方，再生成应答并发回实验台。</p>
+      </div>
+      <label>收到的邀请或应答<textarea id="received" spellcheck="false" autocomplete="off" maxlength="32768"></textarea>
+        <button class="button small secondary" id="apply">实验台应用应答</button></label>
+      <label>发给对方的配对信息<textarea id="outgoing" readonly></textarea>
+        <button class="button small secondary" id="copy">复制配对信息</button></label>
+    </div>
+    <div class="hero-actions"><strong id="code">等待配对</strong><button id="confirm-peer" class="button small solid" disabled>校验码一致，确认连接</button><button class="button small secondary" id="disconnect">断开</button></div>
+    <p class="fine" id="peer-message" role="alert">不会发送数据库、文件路径或工程源码。请勿公开配对信息。</p>
+  </details>
+</section>
+
+<footer><span>AI 芯动力工作室</span><span>WEB1 · MChar CH1</span></footer></main></body></html>

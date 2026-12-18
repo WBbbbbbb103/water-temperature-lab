@@ -25,10 +25,19 @@ async function gather(pc,description) {
   return btoa(JSON.stringify(pc.localDescription.toJSON()));
 }
 
-// No signaling service, persistent room, command channel or device access.
+// Telemetry stays read-only. WEB1 uses a separate, mutually verified channel.
 // Compare a digest of both exchanged descriptions (including DTLS fingerprints)
 // over an independent trusted channel before disclosing any experiment data.
-export function connectPeer({getRecord,onRemote,onClose}) {
+export function connectPeer({getRecord,onRemote,onClose,control}) {
+  const label=control?'web1-control-v1':'telemetry-v1';
+  function transmit(msg) {
+    const s=active;
+    if (!control || !s?.confirmed || !s.accepted || s.ch?.readyState!=='open')return false;
+    try {
+      if(s.ch.bufferedAmount>4096)throw Error();
+      s.ch.send(JSON.stringify(msg));return true;
+    } catch {close('通信中断');return false}
+  }
   let active=null;
   function close(reason='未连接') {
     const old=active;
@@ -46,6 +55,10 @@ export function connectPeer({getRecord,onRemote,onClose}) {
   }
   function send(s) {
     if(active!==s || !s.confirmed || !s.accepted || s.ch.readyState!=='open')return;
+    if(control){
+      if(!s.ready){s.ready=true;status('已配对 · '+(s.host?'实验台':'远程端'));control.ready(s.host)}
+      return;
+    }
     if(s.host) {
       const d=getRecord();
       if(!d || d.id!==s.id || d.points[0][0]!==s.start)return close('记录已更换');
@@ -62,10 +75,11 @@ export function connectPeer({getRecord,onRemote,onClose}) {
     $('code').textContent=hex.match(/.{4}/g).join(' ');
     $('confirm-peer').disabled=false;
     status('已直连 · 请核对校验码');
+    if(control)return note('通过独立语音核对校验码，双方确认后先共享状态。远程启动须现场批准目标。');
     note(s.host?'核对后将分享当前记录最近 10 分钟的采样、目标和构建号。':'确认后显示对方的温度记录，不会操作本机设备。');
   }
   function bind(s,ch) {
-    if(active!==s || ch.label!=='telemetry-v1' || s.ch){ch.close();return}
+    if(active!==s || ch.label!==label || s.ch){ch.close();return}
     s.ch=ch;
     ch.onopen=()=>displayCode(s);
     ch.onclose=ch.onerror=()=>{if(active===s)close('连接已断开')};
@@ -74,6 +88,11 @@ export function connectPeer({getRecord,onRemote,onClose}) {
       if(data==='verified' && !s.accepted) {
         s.accepted=true;
         send(s);
+        return;
+      }
+      if(control){
+        if(!s.ready || typeof data!=='string' || data.length>1024)return close('拒绝未知消息');
+        try {control.receive(JSON.parse(data),s.host)} catch {close('控制消息无效')}
         return;
       }
       if(s.host || !s.confirmed || !s.accepted || typeof data!=='string' || data.length>60000) {
@@ -94,12 +113,13 @@ export function connectPeer({getRecord,onRemote,onClose}) {
   async function start(host) {
     if(active)throw Error('请先断开现有连接。');
     if(!window.RTCPeerConnection || !crypto.subtle)throw Error('请使用支持 WebRTC 的浏览器与 HTTPS 页面。');
-    const d=getRecord();
-    if(host && !d)throw Error('请先打开或监听本机实验记录。');
+    if(control)control.before(host);
+    const d=control||!host?null:getRecord();
+    if(!control && host && !d)throw Error('请先打开或监听本机实验记录。');
     const offer=$('received').value.trim();
     const desc=host?null:decode(offer,'offer');
     const pc=new RTCPeerConnection({iceServers:$('stun').checked?[{urls:'stun:stun.l.google.com:19302'}]:[]});
-    const s={pc,host,offer:host?'':offer,id:host?d.id:null,start:host?d.points[0][0]:null};
+    const s={pc,host,offer:host?'':offer,id:d?.id,start:d?.points[0][0]};
     active=s;
     status('正在准备连接…');
     s.expire=setTimeout(()=>{if(active===s)close('配对超时，请重新开始')},300000);
@@ -108,7 +128,7 @@ export function connectPeer({getRecord,onRemote,onClose}) {
     };
     try {
       if(host){
-        bind(s,pc.createDataChannel('telemetry-v1'));
+        bind(s,pc.createDataChannel(label));
         s.offer=await gather(pc,await pc.createOffer());
       } else {
         pc.ondatachannel=e=>bind(s,e.channel);
@@ -149,13 +169,13 @@ export function connectPeer({getRecord,onRemote,onClose}) {
     s.ch.send('verified');
     $('confirm-peer').disabled=true;
     status('等待对方确认');
-    if(s.host)s.timer=setInterval(()=>send(s),2000);
+    if(s.host && !control)s.timer=setInterval(()=>send(s),1000);
     clearTimeout(s.expire);
-    s.expire=setTimeout(()=>{if(active===s)close('会话已到期')},s.host?3600000:300000);
+    s.expire=setTimeout(()=>{if(active===s)close('会话已到期')},s.host || control?3600000:300000);
     send(s);
   });
   $('apply').disabled=true;
   $('disconnect').onclick=()=>close();
   window.addEventListener('pagehide',()=>close());
-  return {close};
+  return {close,transmit,busy:()=>!!active};
 }
