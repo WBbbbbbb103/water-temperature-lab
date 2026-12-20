@@ -21,6 +21,23 @@ let challenge='',consumed=false,receivedAt=0;
 // Allow transport jitter between responses, never reissue an old sample.
 const replyGap=2700;
 const fresh=()=>board&&Date.now()-board.stamp>=-200&&Date.now()-board.stamp<1900&&performance.now()-receivedAt<1900&&!failed;
+// LINK5 distinguishes the time of measurement from the time of VIO acknowledgement.
+// Only acknowledge one late, newly verified local hold. The bridge consumes it
+// once with a NEW measurement, never as permission to reuse the delayed sample.
+let delayed=null,health=[];
+function recentAck(s){
+ const now=Date.now();
+ return s.link===5&&Number.isSafeInteger(s.published)&&Number.isSafeInteger(s.sentAt)&&
+   s.sentAt>=s.stamp&&s.sentAt-s.stamp<=2000&&s.published>=s.sentAt&&
+   now>=s.published&&now-s.published<420&&now-s.stamp<replyGap;
+}
+function localAck(s,prev){
+ return dir&&prev&&owner&&!pending&&!owner.remote&&!document.hidden&&!stopping&&!failed&&
+   prev!==delayed&&prev.run&&s.run&&!prev.fault&&!s.fault&&s.decision==='hold'&&
+   prev.session===s.session&&prev.ticket===s.ticket&&owner.ticket===s.ticket&&
+   prev.target===s.target&&owner.goal===s.target&&s.sequence===prev.sequence%65535+1&&
+   s.water>=0&&s.water<s.target+500&&s.stamp-prev.stamp<=2000&&recentAck(s);
+}
 const idle=()=>fresh()&&!board.fault&&!board.run&&!board.enable&&!board.duty_before&&!owner&&!pending&&!stopping;
 const possible=g=>idle()&&board.water>=0&&g>board.water&&g<=8800;
 function draw(){
@@ -48,7 +65,12 @@ function render(){
  $('gap').textContent=live&&b.run?temp(b.water-b.target):'—';
  $('pwm').textContent=live?(b.duty_before/100).toFixed(2)+'%':'—';
  $('state').textContent=!live?'状态未知':b.fault?'故障 '+b.fault:stopping?'等待停机':b.run?'运行中':pending?'等待回读':b.armed?'已授权':b.enable||b.duty_before?'等待归零':'已停机';
- $('info').textContent=b.build+' · 室温 '+(b.ambient==null?'无读数':temp(b.ambient))+' · '+points.length+' 点 · '+(live?'使能 '+b.enable:'仅显示历史曲线');
+ $('info').textContent=b.build+(b.link===5?' · LINK5 · 第 '+b.sequence+' 帧 · 采样至回读 '+(b.published-b.stamp)+' ms':'')+' · 室温 '+(b.ambient==null?'无读数':temp(b.ambient))+' · '+points.length+' 点 · '+(live?'使能 '+b.enable:'仅显示历史曲线');
+ if(dir&&health.length){
+   const worst=Math.max(...health.map(h=>h.ms));
+   const gaps=health.filter(h=>h.gap).length;
+   $('info').textContent+=' · 近 '+health.length+' 帧最大间隔 '+(worst/1000).toFixed(2)+' s · 跳帧 '+gaps+' 次';
+ }
 }
 $('goal').oninput=()=>{if(role==='remote'&&!grant)pairGoal=0;render()};
 function invalidate(){
@@ -58,7 +80,8 @@ function write(op,g){
  const b=board;
  if(!dir||!b||!b.ticket)return;
  queue=queue.then(async()=>{
-   const ok=()=>board===b&&!failed&&(op===3||fresh()&&owner&&owner.ticket===b.ticket&&owner.goal===g);
+   const ok=()=>board===b&&!failed&&(op===3||!document.hidden&&owner&&owner.ticket===b.ticket&&owner.goal===g&&
+     (fresh()||(op===2&&delayed===b&&!owner.remote&&recentAck(b))));
    if(!ok())return;
    const h=await dir.getFileHandle('request.txt',{create:true});
    if(h.name!=='request.txt')throw Error();
@@ -116,12 +139,19 @@ function expireRun(){
 function update(s){
  if(board&&s.stamp<=board.stamp) return;
  if(board&&performance.now()-receivedAt>=replyGap)expireRun();
- const old=board;board=s;receivedAt=performance.now();
- if(!fresh())expireRun();
+ const old=board,now=performance.now();
+ if(dir&&old){
+   health.push({ms:now-receivedAt,gap:s.sequence!==old.sequence%65535+1||s.stamp-old.stamp>1500});
+   if(health.length>30)health.shift();
+ }
+ board=s;receivedAt=now;
+ const wasDelayed=!!delayed;
+ delayed=!fresh()&&localAck(s,old)?s:null;
+ if(!fresh()&&!delayed)expireRun();
  if(expired&&fresh()&&!s.run&&!s.enable&&!s.duty_before&&!s.fault){
    expired=false;message('反馈已恢复，板端已停机。请重新按 PL_KEY2 授权，不会自动重启。');
  }
- if(!fresh()||(old&&old.ticket!==s.ticket&&(!s.armed||owner||grant))||s.fault||document.hidden){
+ if((!fresh()&&!delayed)||(old&&old.ticket!==s.ticket&&(!s.armed||owner||grant))||s.fault||document.hidden){
    invalidate();
  }
  if(!s.armed)grant=0;
@@ -130,9 +160,14 @@ function update(s){
  }
  if(owner){
    if(!s.run||owner.goal!==s.target||s.ticket!==owner.ticket){
-     stop('未确认启动或运行已结束，不会自动重启。');
+     const why=({missing_reply:'未及时收到网页回执',feedback_timeout:'回读间隔超限',explicit_stop:'收到停机请求',wrong_session:'会话不符',hold_blocked:'运行状态变化',start_blocked:'启动时样本已过期或现场授权失效',file_error:'未读到命令文件'})[s.decision]||'板端未确认运行';
+     if(role==='remote')peer.transmit({op:'stop'});
+     invalidate();stopping=!!(s.run||s.enable||s.duty_before||s.armed);
+     if(stopping&&dir)write(3,s.target);
+     message(why+'，已停止续发。请确认现场输出，不会自动重启。');
    }else{
-     if(pending)message('板端已确认 '+temp(s.target)+'。要更换目标，请先停机。');
+     if(delayed)message('本帧回读延迟，等待下一个新测量值。输出请以现场为准。');
+     else if(pending||wasDelayed)message('板端已确认 '+temp(s.target)+'。要更换目标，请先停机。');
      pending=false;
      if(role==='remote')peer.transmit({op:'hold',goal:owner.goal,challenge});
      else if(!owner.remote)write(2,owner.goal);
@@ -141,7 +176,7 @@ function update(s){
  if(s.fault)message(s.fault===4?'测温超时锁存。先确认停机及测温恢复，再现场按 PL_RST。':'故障码 '+s.fault+'。请现场排查并确认停机，网页不能清除故障。');
  if(!s.fault&&s.armed&&!old?.armed)message('板上 RUN 已授权，请核对目标。');
  points.push([s.stamp,s.water/100,s.run?s.target/100:null,s.duty_before/100]);if(points.length>1800)points.shift();
- broadcast();render();draw();
+ broadcast();render();requestAnimationFrame(draw);
 }
 const peer=connectPeer({
  control:{
@@ -225,14 +260,14 @@ async function poll(){
  }finally{polling=false}
 }
 // Read before deciding whether a heartbeat was missed. A sample may
-// already be old when delivered. Each write still requires fresh().
+// already be old when delivered. A delayed ACK never enables start.
 setInterval(async()=>{
  if(board&&performance.now()-receivedAt>=replyGap)expireRun();
  if(polling){render();return}
  await poll();
  if(board&&performance.now()-receivedAt>=replyGap)expireRun();
  render();
-},100);
+},60);
 function leave(){
  if(owner||grant||board?.armed)stop('页面离开前台，停止续发。请核对板上状态。');
 }
