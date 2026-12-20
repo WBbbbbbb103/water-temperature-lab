@@ -104,9 +104,21 @@ function broadcast(){
  const status=Object.fromEntries(keys.map(k=>[k,board[k]]));
  peer.transmit({op:'status',status,grant,challenge});
 }
+let expired=false;
+function expireRun(){
+ if(owner||grant||pairGoal){
+   invalidate();expired=true;
+   message('反馈中断，停止续发。请现场核对输出。');
+ }
+}
 function update(s){
  if(board&&s.stamp<=board.stamp) return;
+ if(board&&performance.now()-receivedAt>=1900)expireRun();
  const old=board;board=s;receivedAt=performance.now();
+ if(!fresh())expireRun();
+ if(expired&&fresh()&&!s.run&&!s.enable&&!s.duty_before&&!s.fault){
+   expired=false;message('反馈已恢复，板端已停机。请重新按 PL_KEY2 授权，不会自动重启。');
+ }
  if(!fresh()||(old&&old.ticket!==s.ticket&&(!s.armed||owner||grant))||s.fault||document.hidden){
    invalidate();
  }
@@ -210,10 +222,15 @@ async function poll(){
    }
  }finally{polling=false}
 }
-setInterval(()=>{
- if(board&&!fresh()&&(owner||grant||pairGoal)){invalidate();message('数据已过期，停止续发，请现场核对输出。')}
- render();void poll();
-},160);
+// Read before deciding whether a heartbeat was missed. A sample may
+// already be old when delivered. Each write still requires fresh().
+setInterval(async()=>{
+ if(board&&performance.now()-receivedAt>=1900)expireRun();
+ if(polling)return;
+ await poll();
+ if(board&&performance.now()-receivedAt>=1900)expireRun();
+ render();
+},100);
 function leave(){
  if(owner||grant||board?.armed)stop('页面离开前台，停止续发。请核对板上状态。');
 }
