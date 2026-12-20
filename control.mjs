@@ -18,6 +18,8 @@ function valid(s){
 let dir,board,role='',pairGoal=0,grant=0,owner=null,pending=false,stopping=false;
 let points=[],plotDuty=false,queue=Promise.resolve(),polling=false,failed=false,leaseLock;
 let challenge='',consumed=false,receivedAt=0;
+// Allow transport jitter between responses, never reissue an old sample.
+const replyGap=2700;
 const fresh=()=>board&&Date.now()-board.stamp>=-200&&Date.now()-board.stamp<1900&&performance.now()-receivedAt<1900&&!failed;
 const idle=()=>fresh()&&!board.fault&&!board.run&&!board.enable&&!board.duty_before&&!owner&&!pending&&!stopping;
 const possible=g=>idle()&&board.water>=0&&g>board.water&&g<=8800;
@@ -33,14 +35,14 @@ function render(){
  $('goal').disabled=!!(owner||grant||stopping||b?.run||pending);
  $('start').textContent=remote&&!grant?'提议目标':remote?'远程启动':'启动加热';
  $('start').disabled=!possible(g)||(!remote&&(!b?.armed||!!grant))||(remote&&!!grant&&(g!==grant||!b.armed));
- $('stop').disabled=!live||!(owner||grant||b?.armed||b?.run||b?.enable||pending);
+ $('stop').disabled=!(owner||grant||b?.armed||b?.run||b?.enable||pending);
  $('grant').hidden=role!=='host'||!pairGoal;
  $('grant').textContent=pairGoal?'批准本轮远程目标 '+temp(pairGoal):'等待提议';
  $('grant').disabled=!possible(pairGoal)||!b?.armed||!!grant;
  $('proposal').textContent=grant?'本次远程授权 · '+temp(grant):pairGoal?'远程提议 · '+temp(pairGoal)+'，需现场按 RUN 并批准。':'';
  $('limit').textContent=g?'本轮过温截止 '+temp(g+500)+' · 启动后锁定':'请输入目标，步进 0.01 ℃。';
  if(!b)return;
- $('fresh').textContent=(live?'板端回读':'数据失效 · 输出未知')+' / '+formatTime(b.stamp,true)+' · '+Math.max(0,(Date.now()-b.stamp)/1000).toFixed(1)+' s';
+ $('fresh').textContent=(live?'板端回读':failed?'需要重新连接':performance.now()-receivedAt<replyGap?'等待新样本 · 输出未知':'测温中断 · 仍在监听，输出未知')+' / '+formatTime(b.stamp,true)+' · '+Math.max(0,(Date.now()-b.stamp)/1000).toFixed(1)+' s';
  $('water').textContent=live?temp(b.water):'—';
  $('target').textContent=live&&b.run?temp(b.target):'—';
  $('gap').textContent=live&&b.run?temp(b.water-b.target):'—';
@@ -56,7 +58,7 @@ function write(op,g){
  const b=board;
  if(!dir||!b||!b.ticket)return;
  queue=queue.then(async()=>{
-   const ok=()=>board===b&&fresh()&&(op===3||owner&&owner.ticket===b.ticket&&owner.goal===g);
+   const ok=()=>board===b&&!failed&&(op===3||fresh()&&owner&&owner.ticket===b.ticket&&owner.goal===g);
    if(!ok())return;
    const h=await dir.getFileHandle('request.txt',{create:true});
    if(h.name!=='request.txt')throw Error();
@@ -113,7 +115,7 @@ function expireRun(){
 }
 function update(s){
  if(board&&s.stamp<=board.stamp) return;
- if(board&&performance.now()-receivedAt>=1900)expireRun();
+ if(board&&performance.now()-receivedAt>=replyGap)expireRun();
  const old=board;board=s;receivedAt=performance.now();
  if(!fresh())expireRun();
  if(expired&&fresh()&&!s.run&&!s.enable&&!s.duty_before&&!s.fault){
@@ -136,7 +138,7 @@ function update(s){
      else if(!owner.remote)write(2,owner.goal);
    }
  }else if(stopping&&dir&&(s.run||s.armed))write(3,s.target);
- if(s.fault)message('故障码 '+s.fault+'。请现场排查并确认停机，网页不能清除故障。');
+ if(s.fault)message(s.fault===4?'测温超时锁存。先确认停机及测温恢复，再现场按 PL_RST。':'故障码 '+s.fault+'。请现场排查并确认停机，网页不能清除故障。');
  if(!s.fault&&s.armed&&!old?.armed)message('板上 RUN 已授权，请核对目标。');
  points.push([s.stamp,s.water/100,s.run?s.target/100:null,s.duty_before/100]);if(points.length>1800)points.shift();
  broadcast();render();draw();
@@ -225,10 +227,10 @@ async function poll(){
 // Read before deciding whether a heartbeat was missed. A sample may
 // already be old when delivered. Each write still requires fresh().
 setInterval(async()=>{
- if(board&&performance.now()-receivedAt>=1900)expireRun();
- if(polling)return;
+ if(board&&performance.now()-receivedAt>=replyGap)expireRun();
+ if(polling){render();return}
  await poll();
- if(board&&performance.now()-receivedAt>=1900)expireRun();
+ if(board&&performance.now()-receivedAt>=replyGap)expireRun();
  render();
 },100);
 function leave(){
