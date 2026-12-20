@@ -25,6 +25,10 @@ const fresh=()=>board&&Date.now()-board.stamp>=-200&&Date.now()-board.stamp<1900
 // Only acknowledge one late, newly verified local hold. The bridge consumes it
 // once with a NEW measurement, never as permission to reuse the delayed sample.
 let delayed=null,health=[];
+let observer=null;
+const canHide=()=>!!(owner?.background&&observer&&dir&&!owner.remote&&!role&&!pending&&!stopping&&!failed&&board?.link===5&&board.run&&!board.fault);
+const visibleOrLocal=()=>!document.hidden||canHide();
+$('background').checked=false;
 function recentAck(s){
  const now=Date.now();
  return s.link===5&&Number.isSafeInteger(s.published)&&Number.isSafeInteger(s.sentAt)&&
@@ -32,7 +36,7 @@ function recentAck(s){
    now>=s.published&&now-s.published<420&&now-s.stamp<replyGap;
 }
 function localAck(s,prev){
- return dir&&prev&&owner&&!pending&&!owner.remote&&!document.hidden&&!stopping&&!failed&&
+ return dir&&prev&&owner&&!pending&&!owner.remote&&visibleOrLocal()&&!stopping&&!failed&&
    prev!==delayed&&prev.run&&s.run&&!prev.fault&&!s.fault&&s.decision==='hold'&&
    prev.session===s.session&&prev.ticket===s.ticket&&owner.ticket===s.ticket&&
    prev.target===s.target&&owner.goal===s.target&&s.sequence===prev.sequence%65535+1&&
@@ -50,6 +54,12 @@ function render(){
  $('answer').disabled=!!dir||!!leaseLock;
  $('offer').disabled=!dir||!idle()||peer.busy();
  $('goal').disabled=!!(owner||grant||stopping||b?.run||pending);
+ $('background').disabled=!dir||!observer||!!role||peer.busy()||!!(owner||grant||stopping||b?.run||pending)||b?.link!==5;
+ $('background-note').textContent=owner?.background?
+   (pending?'等待板端确认后再切换标签页。':'本轮已允许后台运行。请保持现场看护，勿关闭、刷新或休眠。'):
+   role||peer.busy()?'远程配对期间两端须保持前台。':
+   dir&&(!observer||b?.link!==5)?'后台运行需 LINK5 和支持文件监听的桌面浏览器，请保持前台。':
+   '启动前勾选，确认运行后再切换。页面关闭、冻结或通信超时会停止续发。';
  $('start').textContent=remote&&!grant?'提议目标':remote?'远程启动':'启动加热';
  $('start').disabled=!possible(g)||(!remote&&(!b?.armed||!!grant))||(remote&&!!grant&&(g!==grant||!b.armed));
  $('stop').disabled=!(owner||grant||b?.armed||b?.run||b?.enable||pending);
@@ -74,13 +84,14 @@ function render(){
 }
 $('goal').oninput=()=>{if(role==='remote'&&!grant)pairGoal=0;render()};
 function invalidate(){
+ $('background').checked=false;
  owner=null;pending=false;grant=0;pairGoal=0;challenge='';consumed=true;
 }
 function write(op,g){
  const b=board;
  if(!dir||!b||!b.ticket)return;
  queue=queue.then(async()=>{
-   const ok=()=>board===b&&!failed&&(op===3||!document.hidden&&owner&&owner.ticket===b.ticket&&owner.goal===g&&
+   const ok=()=>board===b&&!failed&&(op===3||(!document.hidden||op===2&&canHide())&&owner&&owner.ticket===b.ticket&&owner.goal===g&&
      (fresh()||(op===2&&delayed===b&&!owner.remote&&recentAck(b))));
    if(!ok())return;
    const h=await dir.getFileHandle('request.txt',{create:true});
@@ -102,7 +113,8 @@ function stop(reason){
 $('stop').onclick=()=>stop('已请求停止，等待板端回读。紧急情况请现场断电。');
 function begin(g,remote){
  if(!possible(g)||!board.armed||document.hidden||remote&&grant!==g)return;
- owner={goal:g,ticket:board.ticket,remote};pending=true;grant=0;pairGoal=0;
+ const background=!!(!remote&&!role&&!peer.busy()&&observer&&board.link===5&&$('background').checked);
+ owner={goal:g,ticket:board.ticket,remote,background};pending=true;grant=0;pairGoal=0;
  write(1,g);message('请求启动 '+temp(g)+'，等待板端确认。');render();
 }
 $('start').onclick=()=>{
@@ -151,7 +163,7 @@ function update(s){
  if(expired&&fresh()&&!s.run&&!s.enable&&!s.duty_before&&!s.fault){
    expired=false;message('反馈已恢复，板端已停机。请重新按 PL_KEY2 授权，不会自动重启。');
  }
- if((!fresh()&&!delayed)||(old&&old.ticket!==s.ticket&&(!s.armed||owner||grant))||s.fault||document.hidden){
+ if((!fresh()&&!delayed)||(old&&old.ticket!==s.ticket&&(!s.armed||owner||grant))||s.fault||!visibleOrLocal()){
    invalidate();
  }
  if(!s.armed)grant=0;
@@ -176,7 +188,7 @@ function update(s){
  if(s.fault)message(s.fault===4?'测温超时锁存。先确认停机及测温恢复，再现场按 PL_RST。':'故障码 '+s.fault+'。请现场排查并确认停机，网页不能清除故障。');
  if(!s.fault&&s.armed&&!old?.armed)message('板上 RUN 已授权，请核对目标。');
  points.push([s.stamp,s.water/100,s.run?s.target/100:null,s.duty_before/100]);if(points.length>1800)points.shift();
- broadcast();render();requestAnimationFrame(draw);
+ broadcast();if(!document.hidden){render();requestAnimationFrame(draw)}
 }
 const peer=connectPeer({
  control:{
@@ -184,6 +196,7 @@ const peer=connectPeer({
      if(host?!dir||!idle():!!dir||!!leaseLock)throw Error('实验台须先连接板卡并停机，远程端无需选择文件。');
    },
    ready(host){
+     $('background').checked=false;
      role=host?'host':'remote';message('双方已确认。远程提议目标后，请现场按 RUN 并批准本次目标。');
      broadcast();render();
    },
@@ -238,6 +251,20 @@ $('link').onclick=async()=>{
      if(!lock||peer.busy())throw Error('当前已有控制页面或配对。');
      const s=await readStatus(folder);
      if(Math.abs(Date.now()-s.stamp)>1800||s.run||s.enable||s.duty_before||peer.busy())throw Error('请先确认板端已停机、PWM 归零且 MChar 正在更新。');
+     // Watch the directory, since Tcl atomically replaces status.json.
+     if(typeof FileSystemObserver==='function'){
+       try{
+         observer=new FileSystemObserver(records=>{
+           if(records.some(r=>r.type==='errored')){
+             observer?.disconnect();observer=null;
+             if(owner?.background)stop('文件监听中断，已停止续发。请现场核对。');
+             return;
+           }
+           if(records.some(r=>r.relativePathComponents?.[0]==='status.json'||r.type==='unknown'))void poll();
+         });
+         await observer.observe(folder);
+       }catch{observer?.disconnect();observer=null}
+     }
      dir=folder;
      message('已连接。输入目标后请现场按 RUN，或在下方发起配对。');update(s);
      await new Promise(resolve=>{leaseLock=resolve});
@@ -263,14 +290,19 @@ async function poll(){
 // already be old when delivered. A delayed ACK never enables start.
 setInterval(async()=>{
  if(board&&performance.now()-receivedAt>=replyGap)expireRun();
- if(polling){render();return}
+ if(polling){if(!document.hidden)render();return}
  await poll();
  if(board&&performance.now()-receivedAt>=replyGap)expireRun();
- render();
+ if(!document.hidden)render();
 },60);
 function leave(){
  if(owner||grant||board?.armed)stop('页面离开前台，停止续发。请核对板上状态。');
 }
-document.addEventListener('visibilitychange',()=>{if(document.hidden)leave()});
-window.addEventListener('pagehide',()=>{leave();failed=true;leaseLock?.()});
+document.addEventListener('visibilitychange',()=>{
+ if(document.hidden){if(!canHide())leave();return}
+ if(board&&performance.now()-receivedAt>=replyGap)expireRun();
+ void poll();render();draw();
+});
+document.addEventListener('freeze',leave);
+window.addEventListener('pagehide',()=>{leave();observer?.disconnect();failed=true;leaseLock?.()});
 render();
