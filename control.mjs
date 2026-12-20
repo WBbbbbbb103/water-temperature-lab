@@ -26,6 +26,15 @@ const fresh=()=>board&&Date.now()-board.stamp>=-200&&Date.now()-board.stamp<1900
 // once with a NEW measurement, never as permission to reuse the delayed sample.
 let delayed=null,health=[];
 let observer=null;
+let holdTrace=null,pollAgain=false,snapshotRetries=0;
+function explainMiss(previous,current){
+ if(!previous||current.decision!=='missing_reply'||!dir)return '';
+ if(current.sequence!==previous.sequence%65535+1)return '网页从第 '+previous.sequence+' 帧跳到第 '+current.sequence+' 帧。';
+ const t=holdTrace;
+ if(!t||t.stamp!==previous.stamp)return '第 '+previous.sequence+' 帧未进入回执写入。';
+ return '第 '+previous.sequence+' 帧，网页读到状态用时 '+t.read+' ms，'+
+   (t.done===null?'停机回读时进度为「'+t.phase+'」。':'文件在发布后 '+t.done+' ms 完成写入。');
+}
 const canHide=()=>!!(owner?.background&&observer&&dir&&!owner.remote&&!role&&!pending&&!stopping&&!failed&&board?.link===5&&board.run&&!board.fault);
 const visibleOrLocal=()=>!document.hidden||canHide();
 $('background').checked=false;
@@ -80,6 +89,7 @@ function render(){
    const worst=Math.max(...health.map(h=>h.ms));
    const gaps=health.filter(h=>h.gap).length;
    $('info').textContent+=' · 近 '+health.length+' 帧最大间隔 '+(worst/1000).toFixed(2)+' s · 跳帧 '+gaps+' 次';
+   $('info').textContent+=' · 文件重读 '+snapshotRetries+' 次';
  }
 }
 $('goal').oninput=()=>{if(role==='remote'&&!grant)pairGoal=0;render()};
@@ -90,16 +100,25 @@ function invalidate(){
 function write(op,g){
  const b=board;
  if(!dir||!b||!b.ticket)return;
+ const trace=op===2&&Number.isSafeInteger(b.published)?
+   (holdTrace={stamp:b.stamp,read:Date.now()-b.published,phase:'等待写入',done:null}):null;
  queue=queue.then(async()=>{
    const ok=()=>board===b&&!failed&&(op===3||(!document.hidden||op===2&&canHide())&&owner&&owner.ticket===b.ticket&&owner.goal===g&&
      (fresh()||(op===2&&delayed===b&&!owner.remote&&recentAck(b))));
-   if(!ok())return;
+   if(!ok()){if(trace)trace.phase='已失效';return}
+   if(trace)trace.phase='打开回执文件';
    const h=await dir.getFileHandle('request.txt',{create:true});
    if(h.name!=='request.txt')throw Error();
+   if(trace)trace.phase='创建写入流';
    const w=await h.createWritable();
    try{
+     if(trace)trace.phase='写入中';
      await w.write(['W1',b.session,b.build,b.stamp,op,b.ticket,g].join(' '));
-     if(ok())await w.close();else await w.abort();
+     if(ok()){
+       if(trace)trace.phase='提交文件';
+       await w.close();
+       if(trace)trace.done=Date.now()-b.published;
+     }else{if(trace)trace.phase='已取消';await w.abort()}
    }catch(e){await w.abort().catch(()=>{});throw e}
  }).catch(()=>{failed=true;invalidate();message('写入失败，已停止续发。请现场确认输出并重新连接。');render()});
 }
@@ -176,7 +195,7 @@ function update(s){
      if(role==='remote')peer.transmit({op:'stop'});
      invalidate();stopping=!!(s.run||s.enable||s.duty_before||s.armed);
      if(stopping&&dir)write(3,s.target);
-     message(why+'，已停止续发。请确认现场输出，不会自动重启。');
+     message(why+'，已停止续发。'+explainMiss(old,s)+'请确认现场输出，不会自动重启。');
    }else{
      if(delayed)message('本帧回读延迟，等待下一个新测量值。输出请以现场为准。');
      else if(pending||wasDelayed)message('板端已确认 '+temp(s.target)+'。要更换目标，请先停机。');
@@ -233,10 +252,28 @@ const peer=connectPeer({
    role='';render();
  }
 });
+// Only retry a read of a replaced file. Never retry a control command or
+// accept a cached measurement, malformed payload, or revoked permission.
+function changedSnapshot(e){
+ return ['NotFoundError','NotReadableError','InvalidStateError'].includes(e?.name)||
+   (e?.name!=='NotAllowedError'&&e?.name!=='SecurityError'&&
+     /depends on state cached in an interface object|state had changed since it was read from disk/i.test(e?.message||''));
+}
 async function readStatus(folder){
- const f=await (await folder.getFileHandle('status.json')).getFile();
- if(f.size>1024)throw Error('状态文件异常');
- const s=JSON.parse(await f.text());
+ let raw;
+ for(let attempt=0;attempt<3;attempt++){
+   try{
+     const f=await (await folder.getFileHandle('status.json')).getFile();
+     if(f.size>1024)throw Error('状态文件异常');
+     raw=await f.text();
+     break;
+   }catch(e){
+     if(!changedSnapshot(e))throw e;
+     if(attempt===2)return null;
+     snapshotRetries++;
+   }
+ }
+ const s=JSON.parse(raw);
  if(!valid(s)||typeof s.session!=='string'||!/^[a-f0-9]{32}$/.test(s.session))throw Error('请选择 WEB1 对应的 web_link 目录。');
  return s;
 }
@@ -250,6 +287,7 @@ $('link').onclick=async()=>{
    await navigator.locks.request('WEB1-controller',{ifAvailable:true},async lock=>{
      if(!lock||peer.busy())throw Error('当前已有控制页面或配对。');
      const s=await readStatus(folder);
+     if(!s)throw Error('暂时读不到板端状态。请确认桥接正在更新，再连接实验台。');
      if(Math.abs(Date.now()-s.stamp)>1800||s.run||s.enable||s.duty_before||peer.busy())throw Error('请先确认板端已停机、PWM 归零且 MChar 正在更新。');
      // Watch the directory, since Tcl atomically replaces status.json.
      if(typeof FileSystemObserver==='function'){
@@ -260,7 +298,10 @@ $('link').onclick=async()=>{
              if(owner?.background)stop('文件监听中断，已停止续发。请现场核对。');
              return;
            }
-           if(records.some(r=>r.relativePathComponents?.[0]==='status.json'||r.type==='unknown'))void poll();
+           if(records.some(r=>r.relativePathComponents?.[0]==='status.json'||r.type==='unknown')){
+             // Do not lose an atomic replacement while an older read is in flight.
+             if(polling)pollAgain=true;else void poll();
+           }
          });
          await observer.observe(folder);
        }catch{observer?.disconnect();observer=null}
@@ -276,15 +317,20 @@ async function poll(){
  polling=true;
  try{
    const s=await readStatus(dir);
+   if(!s){
+     if(board&&performance.now()-receivedAt>=replyGap)expireRun();
+     return;
+   }
    if(s.session!==board.session||s.stamp<board.stamp){
      failed=true;invalidate();peer.close();message('桥接会话已切换或时间倒退，请确认停机后刷新重连。');return;
    }
    update(s);
  }catch(e){
-   if(!['NotFoundError','NotReadableError'].includes(e.name)){
-     failed=true;invalidate();peer.close();message('无法验证反馈，请现场确认停机并刷新。'+e.message);
-   }
- }finally{polling=false}
+   failed=true;invalidate();peer.close();message('无法验证反馈，请现场确认停机并刷新。'+e.name+' · '+e.message);
+ }finally{
+   polling=false;
+   if(pollAgain){pollAgain=false;queueMicrotask(poll)}
+ }
 }
 // Read before deciding whether a heartbeat was missed. A sample may
 // already be old when delivered. A delayed ACK never enables start.
